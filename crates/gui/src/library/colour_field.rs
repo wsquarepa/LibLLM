@@ -18,6 +18,9 @@ use crate::theme::check_colour;
 
 const LABEL_WIDTH: Pixels = px(200.);
 const DERIVED: &str = "derived";
+/// The share of the text colour in a swatch's edge, which then stands apart from the page even
+/// where the swatch has its colour. The picker's own edge is its fill, darkened.
+const SWATCH_EDGE_OPACITY: f32 = 0.3;
 
 /// Names a colour's input so headless tests can type into it.
 pub fn colour_field_selector(key: &str) -> String {
@@ -233,10 +236,22 @@ impl Render for ColourField {
                 .gap_3()
                 .child(field_label(label).w(LABEL_WIDTH).flex_shrink_0())
                 .child(
-                    div().debug_selector(move || swatch).child(
-                        ColorPicker::new(&self.picker)
-                            .accessibility_label(format!("{label} colour: {shown}")),
-                    ),
+                    div()
+                        .debug_selector(move || swatch)
+                        .relative()
+                        .child(
+                            ColorPicker::new(&self.picker)
+                                .accessibility_label(format!("{label} colour: {shown}")),
+                        )
+                        // Over the picker's own edge; with no listener it lets the press through.
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .rounded(cx.theme().radius)
+                                .border_1()
+                                .border_color(cx.theme().foreground.opacity(SWATCH_EDGE_OPACITY)),
+                        ),
                 )
                 .child(
                     div()

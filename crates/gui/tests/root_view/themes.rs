@@ -37,7 +37,7 @@ use adamantine_gui::sidebar::message_hits::{SnippetColours, snippet_colours};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use adamantine_gui::theme::contrast::{WCAG_AA_TEXT_CONTRAST, contrast_ratio};
 use gpui::{
-    Entity, Hsla, Pixels, ScrollDelta, ScrollEvent, SharedString, TestAppContext,
+    Entity, Hsla, Pixels, ScaledPixels, ScrollDelta, ScrollEvent, SharedString, TestAppContext,
     VisualTestContext, point, px, rgb, size,
 };
 use gpui_component::highlighter::{HighlightTheme, HighlightThemeStyle};
@@ -3115,4 +3115,186 @@ async fn after_keep_editing_the_preview_shows_what_save_writes(cx: &mut TestAppC
         (rgb(0x123456).into(), rgb(0x111111).into()),
         "every colour the form shows, which Save writes"
     );
+}
+
+#[gpui::test]
+async fn a_save_under_the_file_notice_says_to_keep_editing_until_that_is_pressed(
+    cx: &mut TestAppContext,
+) {
+    const REFUSED: &str = "Press Keep editing to save over the changed file.";
+    let _data_dir = isolated_data_dir();
+    let Opened {
+        view, mut visual, ..
+    } = open_showing_paper(cx);
+    edit_theme(&mut visual, "Paper");
+    set_colour(&mut visual, "foreground", "#111111");
+
+    for (round, window) in [(1200., 720.), (MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)]
+        .into_iter()
+        .enumerate()
+    {
+        visual.simulate_resize(size(px(window.0), px(window.1)));
+        draw_again(&mut visual);
+        let broken = "{".repeat(round + 1).into_bytes();
+        save_theme_file("paper.json", broken.clone());
+        wait_for_reload(&mut visual, |visual| {
+            rendered(visual, THEME_FILE_NOTICE_SELECTOR).is_some()
+        });
+        let places = |visual: &mut VisualTestContext| {
+            [THEME_FILE_NOTICE_SELECTOR, EDITOR_SAVE_SELECTOR].map(|part| bounds_of(visual, part))
+        };
+        let before = places(&mut visual);
+
+        save_draft(&mut visual);
+
+        assert_eq!(editor_error(&view, &visual).as_deref(), Some(REFUSED));
+        assert_eq!(places(&mut visual), before, "{window:?}: nothing moves");
+        assert_eq!(
+            fs::read(adamantine_config::data_dir().join("themes/paper.json"))
+                .expect("the theme file is readable"),
+            broken,
+            "the changed file is not written over"
+        );
+
+        click(&mut visual, THEME_FILE_KEEP_EDITING_SELECTOR);
+        assert_eq!(editor_error(&view, &visual), None, "{window:?}");
+    }
+
+    save_draft(&mut visual);
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+    assert_eq!(
+        stored_theme("paper.json")["colors"]["foreground"],
+        json!("#111111")
+    );
+}
+
+#[gpui::test]
+async fn a_save_over_a_file_just_deleted_does_not_ask_for_keep_editing(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let Opened {
+        view, mut visual, ..
+    } = open_showing_paper(cx);
+    edit_theme(&mut visual, "Paper");
+    set_colour(&mut visual, "foreground", "#111111");
+
+    fs::remove_file(adamantine_config::data_dir().join("themes/paper.json"))
+        .expect("the theme file is removed");
+    save_draft(&mut visual);
+    wait_for_reload(&mut visual, |visual| {
+        rendered(visual, THEME_FILE_NOTICE_SELECTOR).is_some()
+    });
+
+    assert_eq!(
+        editor_error(&view, &visual),
+        None,
+        "the notice says Save writes it"
+    );
+    save_draft(&mut visual);
+    assert_eq!(editor_breadcrumb(&view, &visual), None);
+}
+
+#[gpui::test]
+async fn the_smallest_window_shows_the_file_notice_as_one_row_with_both_ways_out(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let Opened { mut visual, .. } = open_showing_paper(cx);
+    edit_theme(&mut visual, "Paper");
+    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    draw_again(&mut visual);
+    let save = bounds_of(&mut visual, EDITOR_SAVE_SELECTOR);
+    let mode = bounds_of(&mut visual, THEME_EDITOR_MODE_SELECTOR);
+
+    save_theme_file("paper.json", b"{".to_vec());
+    wait_for_reload(&mut visual, |visual| {
+        rendered(visual, THEME_FILE_NOTICE_SELECTOR).is_some()
+    });
+
+    let notice = bounds_of(&mut visual, THEME_FILE_NOTICE_SELECTOR);
+    assert!(notice.size.height <= px(40.), "{notice:?}");
+    for part in [
+        "theme-editor-file-line-details",
+        THEME_FILE_RELOAD_SELECTOR,
+        THEME_FILE_KEEP_EDITING_SELECTOR,
+    ] {
+        let bounds = bounds_of(&mut visual, part);
+        assert!(notice.contains(&bounds.center()), "{part}: {bounds:?}");
+        assert!(bounds.right() <= px(MIN_WINDOW_WIDTH), "{part}: {bounds:?}");
+    }
+    assert_eq!(bounds_of(&mut visual, EDITOR_SAVE_SELECTOR), save);
+    assert_eq!(bounds_of(&mut visual, THEME_EDITOR_MODE_SELECTOR), mode);
+}
+
+#[gpui::test]
+async fn a_colour_button_is_framed_so_that_a_colour_of_the_page_still_shows(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let Opened { mut visual, .. } = open_showing_paper(cx);
+    edit_theme(&mut visual, "Paper");
+    let swatch = "theme-colour-background-swatch";
+
+    draw_again(&mut visual);
+    let bounds = bounds_of(&mut visual, swatch);
+    let framed = visual.update(|window, cx| {
+        let edge = Theme::global(cx).foreground.opacity(0.3);
+        let bounds = bounds.scale(window.scale_factor());
+        window.painted_quads().into_iter().any(|quad| {
+            quad.border_color == edge
+                && quad.border_widths.top > ScaledPixels::from(0.)
+                && quad.bounds == bounds
+        })
+    });
+
+    assert!(framed);
+}
+
+#[gpui::test]
+async fn the_circle_of_the_mode_not_chosen_is_edged_like_an_unchecked_box(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let Opened { mut visual, .. } = open_showing_paper(cx);
+    edit_theme(&mut visual, "Paper");
+
+    draw_again(&mut visual);
+    let option = bounds_of(&mut visual, theme_mode_selector(Mode::Dark));
+    let edged = visual.update(|window, cx| {
+        let edge = Theme::global(cx).muted_foreground;
+        let option = option.scale(window.scale_factor());
+        window.painted_quads().into_iter().any(|quad| {
+            quad.border_color == edge
+                && quad.border_widths.top > ScaledPixels::from(0.)
+                && option.union(&quad.bounds) == option
+        })
+    });
+
+    assert!(edged);
+}
+
+#[gpui::test]
+async fn the_group_headings_start_where_the_colour_labels_do_filtering_or_not(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let Opened { mut visual, .. } = open_showing_paper(cx);
+    edit_theme(&mut visual, "Paper");
+    let label = "theme-colour-group-popover-label";
+    let height = |visual: &mut VisualTestContext| {
+        bounds_of(visual, "theme-colour-group-popover-heading")
+            .size
+            .height
+    };
+    let closed = bounds_of(&mut visual, label);
+    let other = bounds_of(&mut visual, "theme-colour-group-switch-label");
+    assert_eq!(
+        closed.left(),
+        other.left(),
+        "whatever the length of the name"
+    );
+    let row = height(&mut visual);
+
+    click(&mut visual, THEME_COLOUR_FILTER_SELECTOR);
+    type_text(&mut visual, "popover.background");
+
+    assert_eq!(bounds_of(&mut visual, label).left(), closed.left());
+    assert_eq!(height(&mut visual), row);
 }

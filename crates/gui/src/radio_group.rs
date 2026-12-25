@@ -126,7 +126,12 @@ fn radio_indicator(checked: bool, cx: &App) -> impl IntoElement + use<> {
         .flex_shrink_0()
         .rounded_full()
         .border_1()
-        .border_color(if checked { theme.primary } else { theme.input })
+        .border_color(if checked {
+            theme.primary
+        } else {
+            // As the toolkit edges an unchecked box: the input's edge all but vanishes.
+            theme.muted_foreground
+        })
         .when(checked, |circle| {
             circle.bg(theme.primary).child(
                 div()

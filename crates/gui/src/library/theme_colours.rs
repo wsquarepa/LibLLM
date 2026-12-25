@@ -3,13 +3,14 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
+use adamantine_app::theme_store::APP_COLOUR_PREFIX;
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, Role, SharedString, Subscription, Window,
-    div, prelude::*,
+    App, AppContext as _, Context, Entity, EventEmitter, Pixels, Role, SharedString, Subscription,
+    Window, div, prelude::*, px,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{InputEvent, InputState};
-use gpui_component::{ActiveTheme as _, IconName, Sizable as _, v_flex};
+use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use serde_json::{Map, Value};
 
 use super::colour_field::{ColourField, ColourFieldEvent, ColourKey};
@@ -35,6 +36,8 @@ const UNDRAWN_GROUPS: [&str; 6] = [
     "status_bar",
 ];
 const MORE_GROUP: &str = "More colours";
+/// The room of a heading's arrow, which a filter leaves empty.
+const ARROW_SIZE: Pixels = px(14.);
 
 static TOOLKIT_LABELS: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
     #[expect(
@@ -53,7 +56,11 @@ static TOOLKIT_LABELS: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
 /// Each app colour's key, label and default, in the order the theme editor lists them.
 static APP_LABELS: LazyLock<Vec<(&str, String, DefaultColour)>> = LazyLock::new(|| {
     app_colour_defaults()
-        .map(|(key, resolved)| (key, display_label(key), resolved))
+        .map(|(key, resolved)| {
+            // The group's heading already says these are the app's.
+            let name = key.strip_prefix(APP_COLOUR_PREFIX).unwrap_or(key);
+            (key, display_label(name), resolved)
+        })
         .collect()
 });
 
@@ -242,28 +249,41 @@ impl Render for ThemeColours {
                     || fields
                         .iter()
                         .any(|field| field.read(cx).is_focused(window, cx));
+                let selector = format!("theme-colour-group-{}", group.name);
+                let arrow = (!forced_open).then_some(if expanded {
+                    IconName::ChevronUp
+                } else {
+                    IconName::ChevronDown
+                });
+                let heading = group_heading(&selector, arrow, label.clone().into());
                 let mut panel = v_flex().gap_2();
                 if forced_open {
-                    panel = panel.child(div().text_sm().child(label));
-                } else {
-                    let selector = format!("theme-colour-group-{}", group.name);
+                    let name = format!("{selector}-heading");
                     panel = panel.child(
-                        Button::new(SharedString::from(selector.clone()))
-                            .debug_selector(move || selector)
-                            .ghost()
-                            .small()
-                            .icon(if expanded {
-                                IconName::ChevronUp
-                            } else {
-                                IconName::ChevronDown
-                            })
-                            .label(label)
-                            .aria_expanded(expanded)
-                            .on_click(cx.listener(move |colours, _, _, cx| {
-                                let group = &mut colours.groups[index];
-                                group.expanded = !group.expanded;
-                                cx.notify();
-                            })),
+                        h_flex()
+                            .debug_selector(move || name)
+                            .h_6()
+                            .px_2()
+                            .child(heading),
+                    );
+                } else {
+                    let name = format!("{selector}-heading");
+                    panel = panel.child(
+                        div().debug_selector(move || name).child(
+                            Button::new(SharedString::from(selector.clone()))
+                                .debug_selector(move || selector)
+                                .ghost()
+                                .small()
+                                .w_full()
+                                .accessibility_label(label)
+                                .child(heading)
+                                .aria_expanded(expanded)
+                                .on_click(cx.listener(move |colours, _, _, cx| {
+                                    let group = &mut colours.groups[index];
+                                    group.expanded = !group.expanded;
+                                    cx.notify();
+                                })),
+                        ),
                     );
                 }
                 Some(panel.when(expanded, |panel| panel.children(fields)))
@@ -304,6 +324,23 @@ fn colour_entry(key: &str, value: String) -> (String, Option<String>) {
     (key.to_owned(), (!value.is_empty()).then_some(value))
 }
 
+/// The arrow, if it has one, and the name of the group `selector`, from the left of its row,
+/// which the name keeps without the arrow.
+fn group_heading(selector: &str, arrow: Option<IconName>, label: SharedString) -> gpui::Div {
+    let name = format!("{selector}-label");
+    h_flex()
+        .w_full()
+        .gap_2()
+        .text_sm()
+        .child(
+            div()
+                .size(ARROW_SIZE)
+                .flex_shrink_0()
+                .children(arrow.map(|arrow| Icon::new(arrow).with_size(ARROW_SIZE))),
+        )
+        .child(div().debug_selector(move || name).child(label))
+}
+
 fn section(label: &'static str) -> gpui::Stateful<gpui::Div> {
     v_flex()
         .id(label)
@@ -324,4 +361,20 @@ fn display_label(key: &str) -> String {
 
 fn stored_colour<'a>(theme: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
     theme.get(COLORS_KEY).and_then(|colors| colors.get(key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_app_colour_is_labelled_without_the_apps_name() {
+        let labels: Vec<&str> = APP_LABELS
+            .iter()
+            .map(|(_, label, _)| label.as_str())
+            .collect();
+
+        assert!(labels.contains(&"Speaker 1"), "{labels:?}");
+        assert!(labels.contains(&"Search hit"), "{labels:?}");
+    }
 }

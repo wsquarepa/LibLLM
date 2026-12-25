@@ -20,11 +20,12 @@ use adamantine_gui::settings_modal::Section;
 use adamantine_gui::sidebar::message_hits::{HitRow, SnippetLine, snippet_colours};
 use adamantine_gui::sidebar::{
     CHATS_HEADING_SELECTOR, MESSAGES_HEADING_SELECTOR, MESSAGES_NOTE_SELECTOR, NO_MATCHES_SELECTOR,
-    SEARCH_FIELD_SELECTOR, SEARCH_TOOLTIP, UNOPENED_HIT_SELECTOR, hit_row_selector, row_selector,
+    SEARCH_EXAMPLES, SEARCH_FIELD_SELECTOR, SEARCH_TOOLTIP_SELECTOR, UNOPENED_HIT_SELECTOR,
+    hit_row_selector, row_selector,
 };
 use adamantine_storage::db::Database;
 use gpui::{
-    Background, Entity, Modifiers, ScaledPixels, TestAppContext, VisualTestContext, point, px,
+    Background, Entity, Modifiers, ScaledPixels, TestAppContext, VisualTestContext, point, px, size,
 };
 use gpui_component::{ActiveTheme as _, WindowExt as _};
 use tokio::runtime::Runtime;
@@ -35,14 +36,7 @@ use crate::support::*;
 /// How long the sidebar waits after the last keystroke before it searches the messages.
 const SEARCH_DELAY: Duration = Duration::from_millis(150);
 
-fn hint() -> String {
-    let shortcut = if cfg!(target_os = "macos") {
-        "Cmd+F"
-    } else {
-        "Ctrl+F"
-    };
-    format!("Messages search from 3 characters · {shortcut}")
-}
+const HINT: &str = "Type 3 or more characters to search messages";
 
 /// A plaintext start-up whose database holds one session per entry of `seeds`, oldest first, as
 /// `(name, messages)` with the messages one branch in the order given. Returns the ids in the
@@ -137,7 +131,8 @@ async fn below_three_characters_only_the_hint_shows_and_from_three_the_messages_
 
     search(&mut visual, " li ");
 
-    assert_eq!(messages_note(&view, &visual), Some(hint()));
+    assert_eq!(messages_note(&view, &visual).as_deref(), Some(HINT));
+    assert!(!no_matches(&view, &visual), "no message was searched");
     assert_eq!(messages_heading(&view, &visual), None);
     assert_eq!(rendered(&mut visual, MESSAGES_HEADING_SELECTOR), None);
 
@@ -419,16 +414,21 @@ async fn no_matches_shows_when_neither_group_has_a_result(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-async fn the_search_field_tooltip_names_the_query_syntax(cx: &mut TestAppContext) {
+async fn the_search_field_tooltip_shows_examples_the_search_takes(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
-    let (_view, mut visual) = open_visual_app_with(cx, plaintext_startup());
-    assert_eq!(rendered(&mut visual, SEARCH_TOOLTIP), None);
+    let (startup, _) = seeded(&[("Ada", &HARBOUR)]);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    assert_eq!(rendered(&mut visual, SEARCH_TOOLTIP_SELECTOR), None);
 
     hover(&mut visual, SEARCH_FIELD_SELECTOR);
     visual.executor().advance_clock(Duration::from_secs(1));
     visual.run_until_parked();
 
-    assert!(rendered(&mut visual, SEARCH_TOOLTIP).is_some());
+    assert!(rendered(&mut visual, SEARCH_TOOLTIP_SELECTOR).is_some());
+    for example in SEARCH_EXAMPLES {
+        search(&mut visual, &format!("lighthouse {example}"));
+        assert_eq!(messages_note(&view, &visual), None, "{example}");
+    }
 }
 
 fn query(view: &Entity<AppView>, visual: &VisualTestContext) -> String {
@@ -1488,18 +1488,21 @@ async fn saying_why_a_hit_did_not_open_moves_no_hit_row(cx: &mut TestAppContext)
     press_enter(&mut visual);
     wait_for_draft(&view, &mut visual, "Half of an answer");
     search(&mut visual, "harbour");
-    let rows_before = [0, 1].map(|index| bounds_of(&mut visual, leak(hit_row_selector(index))));
+    for window in [size(px(1200.), px(800.)), size(px(520.), px(400.))] {
+        visual.simulate_resize(window);
+        search(&mut visual, "harbour");
+        let rows = |visual: &mut VisualTestContext| {
+            [0, 1].map(|index| bounds_of(visual, leak(hit_row_selector(index))))
+        };
+        let rows_before = rows(&mut visual);
+        let heading = bounds_of(&mut visual, MESSAGES_HEADING_SELECTOR);
 
-    enter_hit_holding(&view, &mut visual, "lighthouse");
+        enter_hit_holding(&view, &mut visual, "lighthouse");
 
-    let line = bounds_of(&mut visual, UNOPENED_HIT_SELECTOR);
-    assert_eq!(
-        [0, 1].map(|index| bounds_of(&mut visual, leak(hit_row_selector(index)))),
-        rows_before
-    );
-    assert!(line.bottom() <= rows_before[0].top(), "{line:?}");
-    let heading = bounds_of(&mut visual, MESSAGES_HEADING_SELECTOR);
-    assert!(heading.bottom() <= line.top(), "{line:?}");
+        assert_eq!(rows(&mut visual), rows_before, "{window:?}");
+        assert_eq!(bounds_of(&mut visual, UNOPENED_HIT_SELECTOR), heading);
+        assert_eq!(rendered(&mut visual, MESSAGES_HEADING_SELECTOR), None);
+    }
     click(&mut visual, STOP_SELECTOR);
     wait_for_idle_chat(&view, &mut visual);
 }
@@ -1591,23 +1594,24 @@ async fn hits_of_a_query_the_field_has_left_are_dimmed_and_inert_until_the_answe
 }
 
 #[gpui::test]
-async fn the_hint_and_no_matches_stay_until_the_first_search_answers(cx: &mut TestAppContext) {
+async fn nothing_is_said_of_the_messages_until_their_search_answers(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, _) = seeded(&[("Harbour", &HARBOUR)]);
     let (view, mut visual) = open_visual_app_with(cx, startup);
     search(&mut visual, "zz");
-    let hint_line = bounds_of(&mut visual, MESSAGES_NOTE_SELECTOR);
-    let no_matches_line = bounds_of(&mut visual, NO_MATCHES_SELECTOR);
+    assert_eq!(messages_note(&view, &visual).as_deref(), Some(HINT));
+    assert_eq!(rendered(&mut visual, NO_MATCHES_SELECTOR), None);
 
-    type_text(&mut visual, "z");
+    for typed in ["z", "z"] {
+        type_text(&mut visual, typed);
 
-    assert_eq!(messages_note(&view, &visual), Some(hint()));
-    assert_eq!(bounds_of(&mut visual, MESSAGES_NOTE_SELECTOR), hint_line);
-    assert_eq!(bounds_of(&mut visual, NO_MATCHES_SELECTOR), no_matches_line);
+        assert_eq!(messages_note(&view, &visual), None);
+        assert_eq!(rendered(&mut visual, NO_MATCHES_SELECTOR), None);
 
-    visual.executor().advance_clock(SEARCH_DELAY);
-    settle_stored_work(&mut visual);
+        visual.executor().advance_clock(SEARCH_DELAY);
+        settle_stored_work(&mut visual);
 
-    assert_eq!(messages_note(&view, &visual), None);
-    assert!(rendered(&mut visual, NO_MATCHES_SELECTOR).is_some());
+        assert_eq!(messages_note(&view, &visual), None);
+        assert!(rendered(&mut visual, NO_MATCHES_SELECTOR).is_some());
+    }
 }

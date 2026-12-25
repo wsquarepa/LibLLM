@@ -7,14 +7,15 @@ use gpui::{
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::MoveDown;
 use gpui_component::tooltip::Tooltip;
-use gpui_component::{IconName, h_flex};
+use gpui_component::{IconName, h_flex, v_flex};
 use gpui_kit_assets::IconName as ExtraIcon;
 
 use crate::dialog_controls::{icon_button, search_field};
+use crate::keyboard::FILTER_KEYS_LABEL;
 
 use super::{
-    LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR, SEARCH_FIELD_SELECTOR, SEARCH_TOOLTIP, Sidebar,
-    SidebarEvent,
+    LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR, SEARCH_EXAMPLES, SEARCH_FIELD_SELECTOR,
+    SEARCH_TOOLTIP_SELECTOR, Sidebar, SidebarEvent,
 };
 
 const ACTION_GAP: Pixels = px(6.);
@@ -24,6 +25,16 @@ fn named(selector: &'static str, button: Button) -> impl IntoElement {
         .debug_selector(|| selector.to_owned())
         .flex_shrink_0()
         .child(button)
+}
+
+/// What the search field finds, then what a query can hold, one to a line.
+fn search_help() -> impl IntoElement {
+    v_flex()
+        .debug_selector(|| SEARCH_TOOLTIP_SELECTOR.to_owned())
+        .child(format!(
+            "Search sessions and messages ({FILTER_KEYS_LABEL})"
+        ))
+        .children(SEARCH_EXAMPLES)
 }
 
 impl Sidebar {
@@ -47,14 +58,7 @@ impl Sidebar {
                     .debug_selector(|| SEARCH_FIELD_SELECTOR.to_owned())
                     .flex_1()
                     .min_w(px(88.))
-                    .tooltip(|window, cx| {
-                        Tooltip::element(|_, _| {
-                            div()
-                                .debug_selector(|| SEARCH_TOOLTIP.to_owned())
-                                .child(SEARCH_TOOLTIP)
-                        })
-                        .build(window, cx)
-                    })
+                    .tooltip(|window, cx| Tooltip::element(|_, _| search_help()).build(window, cx))
                     .capture_action(cx.listener(|sidebar, _: &MoveDown, window, cx| {
                         sidebar.enter_results(window, cx);
                     }))

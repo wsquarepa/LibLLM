@@ -43,8 +43,15 @@ const SESSION_ROW_GAP: Pixels = px(2.);
 const ERROR_SELECTOR: &str = "sidebar-error";
 const UNSAVED_SETTING: &str = "Setting not saved";
 pub const SEARCH_FIELD_SELECTOR: &str = "sidebar-search";
-/// The search field's tooltip: the query syntax the message search takes.
-pub const SEARCH_TOOLTIP: &str = "role: before: after: session: · \"phrase\" · m: raw";
+pub const SEARCH_TOOLTIP_SELECTOR: &str = "sidebar-search-tooltip";
+/// What the search field's tooltip shows that a query can hold, each beside a word to find.
+pub const SEARCH_EXAMPLES: [&str; 5] = [
+    "role:user",
+    "before:2026-01-31",
+    "after:2026-01-01",
+    "session:Ada",
+    "\"exact phrase\"",
+];
 pub const LIBRARY_BUTTON_SELECTOR: &str = "library-button";
 pub const NEW_CHAT_SELECTOR: &str = "new-chat-button";
 pub const SESSION_LIST_SELECTOR: &str = "session-list";
@@ -53,7 +60,7 @@ pub const MESSAGES_HEADING_SELECTOR: &str = "messages-heading";
 /// The muted line in place of the Messages group: the hint or why the query cannot be searched.
 pub const MESSAGES_NOTE_SELECTOR: &str = "messages-note";
 pub const NO_MATCHES_SELECTOR: &str = "no-matches";
-/// The line in the Messages group saying why the hit chosen did not open.
+/// The line in place of the Messages heading saying why the hit chosen did not open.
 pub const UNOPENED_HIT_SELECTOR: &str = "unopened-hit";
 pub const SETTINGS_BUTTON_SELECTOR: &str = "settings-button";
 /// The spinner beside the gear while a long data operation runs.

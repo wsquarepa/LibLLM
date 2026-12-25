@@ -6,7 +6,7 @@ use adamantine_core::session::Role;
 use adamantine_core::text::error_chain;
 use gpui::{
     AnyElement, App, BoxShadow, ClickEvent, Context, Div, DragMoveEvent, ExternalPaths,
-    InteractiveElement as _, MouseButton, ParentElement as _, Pixels, Stateful,
+    InteractiveElement as _, IntoElement as _, MouseButton, ParentElement as _, Pixels, Stateful,
     StatefulInteractiveElement as _, Styled, Window, div, hsla, prelude::FluentBuilder as _, px,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
@@ -300,16 +300,29 @@ impl ChatView {
                 .child(drawer)
         });
         let (over_messages, failure) = if start {
-            let layer = floating_layer()
-                .when_some(room_over_card, |layer, room| layer.max_h(room))
-                .children(note.map(|note| note.flex_shrink_0()))
-                .children(failure.map(|failure| failure.flex_shrink_0()))
-                .children(unavailable.take())
-                .children(
+            let said: Vec<AnyElement> = note
+                .map(|note| note.flex_shrink_0().into_any_element())
+                .into_iter()
+                .chain(failure.map(|failure| failure.flex_shrink_0().into_any_element()))
+                .chain(
                     self.refusal_lines(cx)
                         .into_iter()
-                        .map(|line| line.flex_shrink_0()),
+                        .map(|line| line.flex_shrink_0().into_any_element()),
                 )
+                .collect();
+            let layer = floating_layer()
+                .when_some(room_over_card, |layer, room| layer.max_h(room))
+                .when(!said.is_empty(), |layer| {
+                    // In a short pane these scroll, so the headline keeps its place on the card.
+                    layer.child(
+                        v_flex()
+                            .id("start-said")
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .children(said),
+                    )
+                })
+                .children(unavailable.take())
                 .child(headline().flex_shrink_0());
             (Some(layer), None)
         } else {

@@ -119,6 +119,7 @@ pub(super) struct Look {
     chat_width: ChatWidth,
     font_size: Pixels,
     font_family: SharedString,
+    show_thinking: bool,
 }
 
 /// Where an element was last painted, and in which frame.
@@ -133,8 +134,11 @@ pub(super) struct MessageList {
     strip: Painted,
     /// How wide the focus ring around the rows is drawn, in whole device pixels.
     pub(super) ring: Pixels,
-    /// How much room there was under the strip.
+    /// How much room there is under the strip.
     pub(super) room: Pixels,
+    /// How much of that the last item had when it was last laid out. The list goes on counting it
+    /// as that high for as long as it is out of view.
+    counted_room: Pixels,
     /// Whether the list has forgotten the heights that stand in for those of rows not laid out.
     hints_due: bool,
     look: Option<Look>,
@@ -155,6 +159,7 @@ impl MessageList {
             strip: Painted::default(),
             ring: theme::FOCUS_RING_WIDTH,
             room: px(0.),
+            counted_room: px(0.),
             hints_due: true,
             look: None,
         }
@@ -163,6 +168,7 @@ impl MessageList {
     /// Starts the list of another chat, of no rows yet.
     pub(super) fn clear(&mut self) {
         self.state.reset(1);
+        self.counted_room = px(0.);
         self.hints_due = true;
     }
 
@@ -192,7 +198,7 @@ impl MessageList {
     /// Whether the list, scrolled since it was last laid out, is at the end of its messages as far
     /// as the heights of its rows are known.
     pub(super) fn is_scrolled_to_end(&self) -> bool {
-        let end = (self.state.max_offset_for_scrollbar().y - self.room).max(px(0.));
+        let end = (self.state.max_offset_for_scrollbar().y - self.counted_room).max(px(0.));
         at_bottom(
             self.state.scroll_px_offset_for_scrollbar().y.as_f32(),
             end.as_f32(),
@@ -300,7 +306,7 @@ impl ChatView {
                 .map(|row| Some(row.focus.clone()));
             self.list.state.splice_focusable(items, handles);
         }
-        self.list.forget_heights();
+        // Also has the heights of the rows that stay forgotten.
         self.list.hints_due = true;
         self.open.unsent = self.unsent_count();
         self.open.prompts = self
@@ -397,6 +403,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if item >= self.open.rows.len() {
+            self.list.counted_room = self.list.room;
             return v_flex()
                 .w_full()
                 .child(self.watched(div().h(self.strip_height()), &self.list.strip))
@@ -523,6 +530,7 @@ impl ChatView {
             chat_width: self.chat_width,
             font_size: cx.theme().font_size,
             font_family: cx.theme().font_family.clone(),
+            show_thinking: self.show_thinking,
         };
         if self.list.look.as_ref() == Some(&look) {
             return false;

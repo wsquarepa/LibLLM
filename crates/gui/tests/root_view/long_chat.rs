@@ -1,13 +1,15 @@
 //! A chat of more messages than fit in view: only those in view are drawn, and what depends on the
 //! others goes on as if they were.
 
+use adamantine_app::settings::SettingChange;
 use adamantine_core::files::build_snapshot_body;
 use adamantine_core::regex_rules::Target as RuleTarget;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
-    ACTIVE_TICK_SELECTOR, EDITOR_SELECTOR, MESSAGE_LIST_SELECTOR, PROMPT_GROUP_SELECTOR,
-    body_selector, message_selector, prompt_tick_selector,
+    ACTIVE_TICK_SELECTOR, ChatMessage, EDITOR_SELECTOR, MESSAGE_LIST_SELECTOR,
+    PROMPT_GROUP_SELECTOR, body_selector, message_selector, prompt_tick_selector, raw_selector,
+    raw_toggle_selector,
 };
 use gpui::{
     Bounds, Entity, Modifiers, MouseButton, Pixels, ScrollDelta, ScrollEvent, TestAppContext,
@@ -201,6 +203,10 @@ async fn a_message_says_its_place_among_all_of_them(cx: &mut TestAppContext) {
     assert_eq!(places, expected);
 }
 
+fn is_following(view: &Entity<AppView>, visual: &VisualTestContext) -> bool {
+    chat_value(view, visual, |chat, _| chat.is_following())
+}
+
 /// The rows of a chat of `count` that are in view, and where each starts.
 fn rows_in_view(visual: &mut VisualTestContext, count: usize) -> Vec<(usize, Pixels)> {
     let list = bounds_of(visual, MESSAGE_LIST_SELECTOR);
@@ -209,6 +215,23 @@ fn rows_in_view(visual: &mut VisualTestContext, count: usize) -> Vec<(usize, Pix
         .filter(|(_, row)| row.bottom() > list.top() && row.top() < list.bottom())
         .map(|(index, row)| (index, row.top()))
         .collect()
+}
+
+/// Shows the open session again with its messages changed by `change`, as after something stored.
+fn show_changed(
+    view: &Entity<AppView>,
+    visual: &mut VisualTestContext,
+    change: impl FnOnce(&mut Vec<ChatMessage>),
+) {
+    let chat = view.read_with(visual, |view, _| view.chat().clone());
+    visual.update(|window, cx| {
+        chat.update(cx, |chat, cx| {
+            let mut session = chat.shown().expect("a session is open").clone();
+            change(&mut session.messages);
+            chat.show(Some(session), window, cx);
+        });
+    });
+    draw_again(visual);
 }
 
 /// Scrolls up to the first of `count` messages, and fails once a step of the wheel moves a message
@@ -249,6 +272,27 @@ fn open_replies(
     let (view, mut visual, _) = open_chat(cx, NO_SERVER, &messages);
     resize(&mut visual, WIDE);
     (view, visual)
+}
+
+#[gpui::test]
+async fn scrolling_from_a_message_changed_near_the_end_goes_on_from_there(cx: &mut TestAppContext) {
+    for window in [WIDE, (1600., 2100.)] {
+        let _data_dir = isolated_data_dir();
+        let (view, mut visual) = open_messages(cx, NO_SERVER, 120);
+        resize(&mut visual, window);
+        wheel(&mut visual, 300.);
+        let (changed, _) = rows_in_view(&mut visual, 120)[3];
+        hover(&mut visual, leak(message_selector(changed)));
+        click(&mut visual, leak(raw_toggle_selector(changed)));
+        assert!(rendered(&mut visual, leak(raw_selector(changed))).is_some());
+        let before = rows_in_view(&mut visual, 120)[1];
+
+        wheel(&mut visual, 60.);
+
+        let after = row(&mut visual, before.0).expect("still in view");
+        assert_eq!(after.top(), before.1 + px(60.), "{window:?}");
+        assert!(!is_following(&view, &visual), "{window:?}");
+    }
 }
 
 #[gpui::test]
@@ -317,6 +361,105 @@ async fn a_message_at_the_top_edge_stays_there_under_a_sliver_of_the_one_above(
 }
 
 #[gpui::test]
+async fn a_message_at_the_top_edge_stays_there_after_a_wheel_past_what_was_laid_out(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_messages(cx, NO_SERVER, MESSAGES);
+    for distance in [2600., 4000., 5000.] {
+        wheel(&mut visual, distance);
+        let top = rows_in_view(&mut visual, MESSAGES)[0];
+        resize(&mut visual, (WIDE.0, WIDE.1 - 1.));
+        assert_eq!(rows_in_view(&mut visual, MESSAGES)[0], top, "{distance}");
+        resize(&mut visual, WIDE);
+
+        wheel(&mut visual, distance);
+        let top = rows_in_view(&mut visual, MESSAGES)[0];
+        show_changed(&view, &mut visual, |_| ());
+        assert_eq!(rows_in_view(&mut visual, MESSAGES)[0], top, "{distance}");
+    }
+}
+
+#[gpui::test]
+async fn an_end_reached_past_messages_not_laid_out_is_followed(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_messages(cx, NO_SERVER, MESSAGES);
+    focus_message(&mut visual, 200);
+    // In another width no height is known any more.
+    resize(&mut visual, (WIDE.0 - 1., WIDE.1));
+    assert!(!is_following(&view, &visual));
+
+    // Those not laid out count as higher than they are, so this is well short of the end they
+    // seem to have.
+    wheel(&mut visual, -26_900.);
+
+    let last = bounds_of(&mut visual, leak(message_selector(MESSAGES - 1)));
+    let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+    assert!(last.bottom() <= list.bottom(), "{last:?} {list:?}");
+    assert!(is_following(&view, &visual));
+}
+
+#[gpui::test]
+async fn long_replies_scroll_into_view_as_high_as_they_are(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_replies(cx, 12, 120);
+    assert_scrolls_up_evenly(&mut visual, 12);
+}
+
+#[gpui::test]
+async fn messages_scroll_evenly_once_thinking_is_shown_by_default(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let thought = "I think about it.\n".repeat(40);
+    let reply = format!("<think>\n{thought}</think>\n\nWords");
+    let messages: Vec<_> = [(Role::User, TEXT), (Role::Assistant, &reply)]
+        .into_iter()
+        .cycle()
+        .take(30)
+        .collect();
+    let (view, mut visual, _) = open_chat_configured(cx, reasoning_config(), NO_SERVER, &messages);
+    resize(&mut visual, WIDE);
+    wheel(&mut visual, 700.);
+
+    visual.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.change_setting(SettingChange::ShowThinking(true), window, cx);
+        });
+    });
+    settle_stored_work(&mut visual);
+
+    assert_scrolls_up_evenly(&mut visual, 30);
+}
+
+#[gpui::test]
+async fn messages_scroll_evenly_once_those_out_of_view_are_stored_longer(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_messages(cx, NO_SERVER, 40);
+    // All but those in view.
+    show_changed(&view, &mut visual, |messages| {
+        for message in &mut messages[..33] {
+            message.text = "Words\n\n".repeat(5);
+        }
+    });
+    assert_scrolls_up_evenly(&mut visual, 40);
+}
+
+#[gpui::test]
+async fn a_wheel_past_messages_that_came_since_does_not_pass_over_them_all(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_messages(cx, NO_SERVER, MESSAGES);
+    let all = chat_value(&view, &visual, |chat, _| chat.messages().to_vec());
+    show_changed(&view, &mut visual, |messages| messages.truncate(1));
+    show_changed(&view, &mut visual, |messages| *messages = all);
+
+    wheel(&mut visual, 5000.);
+
+    let (first, _) = rows_in_view(&mut visual, MESSAGES)[0];
+    assert!(first > MESSAGES / 2, "{first}");
+}
+
+#[gpui::test]
 async fn long_summaries_scroll_into_view_as_high_as_they_are(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let summary = "They met at the harbour. ".repeat(60);
@@ -342,6 +485,27 @@ async fn an_open_editor_out_of_view_keeps_its_place_in_the_tab_order(cx: &mut Te
     let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
     let editor = bounds_of(&mut visual, EDITOR_SELECTOR);
     assert!(editor.top() >= list.bottom(), "{editor:?} {list:?}");
+}
+
+#[gpui::test]
+async fn typing_in_an_editor_left_above_the_view_brings_it_back_from_there(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual) = open_messages(cx, NO_SERVER, 100);
+    focus_message(&mut visual, 51);
+    keys(&mut visual, "e");
+    wheel(&mut visual, -2000.);
+    let (other, _) = rows_in_view(&mut visual, 100)[2];
+    hover(&mut visual, leak(message_selector(other)));
+    click(&mut visual, leak(raw_toggle_selector(other)));
+    keys(&mut visual, "left");
+    draw_next_frame(&mut visual);
+
+    let first = rows_in_view(&mut visual, 100)[0];
+    let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+    assert_eq!(first.0, 51);
+    assert!(first.1 <= list.top(), "{first:?} {list:?}");
 }
 
 #[gpui::test]

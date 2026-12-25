@@ -3462,21 +3462,21 @@ async fn closing_over_a_setting_that_cannot_be_saved_asks_once_and_cancel_keeps_
                 .expect("config is damaged");
         }
         let question = "The setting \"API URL\" is not saved. Closing discards it.";
-        let close_and_wait_for_the_question = |visual: &mut VisualTestContext| {
-            shown.borrow_mut().clear();
-            assert!(!visual.simulate_close(), "the window stays open");
-            wait_until(visual, |visual| {
-                visual.windows().is_empty() || rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
-            });
-            assert_eq!(last_question(&shown), question, "{typed}");
-        };
 
-        close_and_wait_for_the_question(&mut visual);
+        assert_eq!(
+            close_and_wait_for_the_question(&mut visual, &shown),
+            question,
+            "{typed}"
+        );
         click(&mut visual, CONFIRM_CANCEL_SELECTOR);
         settle_stored_work(&mut visual);
         assert_eq!(shown_field(&view, &visual, Field::ApiUrl), typed);
 
-        close_and_wait_for_the_question(&mut visual);
+        assert_eq!(
+            close_and_wait_for_the_question(&mut visual, &shown),
+            question,
+            "{typed}"
+        );
         click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
         wait_until(&mut visual, |visual| {
             visual.windows().is_empty()

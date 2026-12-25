@@ -166,7 +166,7 @@ impl ComposerChips {
 
     /// [`Self::take_unstored_note`] for a window that closes, which also takes a note that could not
     /// be stored once its menu is gone: no menu may open again to hand it over.
-    pub fn take_note_to_close(&mut self, cx: &App) -> Option<(String, AuthorNote)> {
+    pub(crate) fn take_note_to_close(&mut self, cx: &App) -> Option<(String, AuthorNote)> {
         self.take_unstored_note(cx).or_else(|| {
             let pending = self.pending_note.as_mut()?;
             std::mem::take(&mut pending.failed)

@@ -1905,19 +1905,13 @@ async fn a_note_refused_on_closing_is_asked_about_once(cx: &mut TestAppContext) 
     for reopened in [false, true] {
         let _data_dir = isolated_data_dir();
         let (_window, mut visual, id) = open_with_a_refused_note(cx);
-        let close_and_wait_for_the_question = |visual: &mut VisualTestContext| {
-            shown.borrow_mut().clear();
-            assert!(!visual.simulate_close(), "the window stays open");
-            wait_until(visual, |visual| {
-                visual.windows().is_empty() || rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
-            });
-            assert_eq!(
-                last_question(&shown),
-                format!("The author's note in \"{CHAT_NAME}\" is not saved. Closing discards it.")
-            );
-        };
+        let question =
+            format!("The author's note in \"{CHAT_NAME}\" is not saved. Closing discards it.");
 
-        close_and_wait_for_the_question(&mut visual);
+        assert_eq!(
+            close_and_wait_for_the_question(&mut visual, &shown),
+            question
+        );
         assert!(
             !adamantine_config::data_dir().join("backups").exists(),
             "the question comes before the backup"
@@ -1929,7 +1923,10 @@ async fn a_note_refused_on_closing_is_asked_about_once(cx: &mut TestAppContext) 
             assert_eq!(input_text(&mut visual, PROMPT_NOTE_SELECTOR), NOTE_TEXT);
         }
 
-        close_and_wait_for_the_question(&mut visual);
+        assert_eq!(
+            close_and_wait_for_the_question(&mut visual, &shown),
+            question
+        );
         click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
         wait_until(&mut visual, |visual| {
             visual.windows().is_empty() || rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()

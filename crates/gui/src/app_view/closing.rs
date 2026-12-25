@@ -127,7 +127,9 @@ impl AppView {
     ///
     /// A request that closes at once waits for nothing, but it too stores the note, what was typed
     /// in Settings and the reply, and asks about what would be lost, which is all that is neither
-    /// stored nor sent to be: a message, an edit, and what a Library draft holds since its save.
+    /// stored nor sent to be: a message, an edit, and what a Library draft holds since its save. A
+    /// note or a setting whose refusal was on screen before the close is not among that, since only
+    /// the close's own write of it brings the question.
     pub(super) fn close_requested(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.request_close(CloseRequest::Interactive, window, cx)
     }
@@ -315,14 +317,14 @@ impl AppView {
     pub(super) fn settings_answered(
         &mut self,
         changes: &[SettingChange],
-        refused: impl Fn(&SettingChange) -> bool,
+        refused: impl Fn(&str) -> bool,
         cx: &App,
     ) {
         let is_closing = self.is_closing();
         let settings = self.settings.read(cx);
         for change in changes {
             self.closing.refused.forget_setting(change.field());
-            if is_closing && refused(change) && !settings.is_asked(change.field()) {
+            if is_closing && refused(change.field()) && !settings.is_asked(change.field()) {
                 self.closing.refused.add_setting(change.clone());
             }
         }
@@ -405,7 +407,7 @@ impl AppView {
         said.join(" ")
     }
 
-    /// Where a message or an edit was left: in the session `id`, or on the start screen.
+    /// Where something not stored or not sent was left: in the session `id`, or on the start screen.
     pub(super) fn place_of_message(&self, id: Option<&str>, cx: &App) -> String {
         let Some(id) = id else {
             return "on the start screen".to_owned();

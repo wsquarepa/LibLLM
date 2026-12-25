@@ -19,7 +19,7 @@ use crate::chat_view::ChatView;
 use crate::library::cards::CardSource;
 use crate::library::editing::{Arrival, Leave};
 use crate::settings_modal::{
-    About, Row, Section, SettingsEvent, SettingsModal, blocking_text, unsaved_report,
+    About, Row, Section, SettingsEvent, SettingsModal, blocking_text, left_unsaved, unsaved_report,
 };
 use crate::{theme, tokio_bridge};
 
@@ -43,20 +43,6 @@ type WrittenSettings = (Result<(), SettingsWriteError>, Config);
 /// The settings `changes` are of, by name.
 fn names(changes: &[SettingChange]) -> Vec<&'static str> {
     changes.iter().map(SettingChange::field).collect()
-}
-
-/// Whether the write that ended with `outcome` left `change` unsaved: one it refused, or any when
-/// it failed as a whole.
-fn is_unsaved(change: &SettingChange, outcome: &anyhow::Result<()>) -> bool {
-    let Err(error) = outcome else {
-        return false;
-    };
-    match error.downcast_ref() {
-        Some(SettingsWriteError::Refused(refusals)) => refusals
-            .iter()
-            .any(|refusal| refusal.field() == change.field()),
-        Some(SettingsWriteError::Config(_)) | None => true,
-    }
 }
 
 impl AppView {
@@ -411,7 +397,8 @@ impl AppView {
         let previous = self
             .settings
             .update(cx, |settings, cx| settings.written(file, cx));
-        self.settings_answered(changes, |change| is_unsaved(change, &outcome), cx);
+        let unsaved = |name: &str| matches!(&outcome, Err(error) if left_unsaved(name, error));
+        self.settings_answered(changes, unsaved, cx);
         let asked = names(changes);
         if let Some(modal) = self.settings_modal() {
             modal.update(cx, |modal, cx| {
@@ -556,8 +543,8 @@ impl AppView {
         }
     }
 
-    /// Saves what was typed into a field of `modal` and is not on its way to the file, which goes
-    /// with it.
+    /// Saves the text typed into the fields of `modal` that no write under way holds, before the
+    /// modal goes.
     pub(super) fn save_typed_settings(
         &mut self,
         modal: &Entity<SettingsModal>,

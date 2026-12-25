@@ -68,7 +68,7 @@ pub(crate) use self::row_operation::{RowOperation, RowResult};
 pub(crate) use self::rows::RowStatus;
 use self::text::write_failure_text;
 use self::text::{Refusal, TextEntry, TextSetting, refusal_text};
-pub(crate) use self::text::{blocking_text, setting_title, unsaved_report};
+pub(crate) use self::text::{blocking_text, left_unsaved, setting_title, unsaved_report};
 pub use self::verify::{FULL_CHECK_SELECTOR, VERIFY_SELECTOR};
 use crate::confirm;
 use crate::dialog_controls::{DIALOG_BORDER, TRAIL_SEPARATOR, dialog_size, room, tab_stop_focus};
@@ -1319,20 +1319,24 @@ impl SettingsModal {
 
     /// The changes that save the inputs that hold text of the user's own.
     pub(crate) fn uncommitted_changes(&self, cx: &App) -> Vec<SettingChange> {
-        let unsaved = self.texts.iter().filter(|entry| entry.is_unsaved());
-        unsaved
-            .map(|entry| entry.setting.change(entry.text(cx)))
-            .collect()
+        self.changes_of(TextEntry::is_unsaved, cx)
     }
 
     /// The changes of [`Self::uncommitted_changes`] that no write under way makes already. The
     /// answer to such a write says what became of its texts, also those it will refuse.
     pub(crate) fn changes_to_ask_for(&self, cx: &App) -> Vec<SettingChange> {
         let settings = self.settings.read(cx);
-        let left = self.texts.iter().filter(|entry| {
+        let is_left = |entry: &TextEntry| {
             entry.typed || entry.is_unsaved() && !settings.is_asked(entry.setting.name())
-        });
-        left.map(|entry| entry.setting.change(entry.text(cx)))
+        };
+        self.changes_of(is_left, cx)
+    }
+
+    /// The changes that save the inputs `picked`.
+    fn changes_of(&self, picked: impl Fn(&TextEntry) -> bool, cx: &App) -> Vec<SettingChange> {
+        let entries = self.texts.iter().filter(|entry| picked(entry));
+        entries
+            .map(|entry| entry.setting.change(entry.text(cx)))
             .collect()
     }
 

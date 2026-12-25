@@ -451,6 +451,27 @@ pub(crate) fn last_question(shown: &RefCell<Vec<FeedbackText>>) -> String {
     }
 }
 
+/// Closes the window, waits until that is answered by a question or the window is gone, and returns
+/// the question.
+pub(crate) fn close_and_wait_for_the_question(
+    visual: &mut VisualTestContext,
+    shown: &RefCell<Vec<FeedbackText>>,
+) -> String {
+    shown.borrow_mut().clear();
+    assert!(!visual.simulate_close(), "the window stays open");
+    wait_for_the_question(visual, shown)
+}
+
+pub(crate) fn wait_for_the_question(
+    visual: &mut VisualTestContext,
+    shown: &RefCell<Vec<FeedbackText>>,
+) -> String {
+    wait_until(visual, |visual| {
+        visual.windows().is_empty() || rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+    });
+    last_question(shown)
+}
+
 pub(crate) fn assert_report_text(
     shown: &RefCell<Vec<FeedbackText>>,
     title: &str,

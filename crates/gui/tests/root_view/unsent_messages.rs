@@ -759,23 +759,8 @@ async fn a_first_send_that_fails_behind_a_chat_from_the_wizard_says_why(cx: &mut
          BEGIN SELECT RAISE(ABORT, 'cannot create session'); END;"
     ));
     let choose = bounds_of(&mut visual, START_CHARACTER_SELECTOR).center();
+    dispatch_click(&mut visual, choose);
     visual.update(|window, cx| {
-        for event in [
-            PlatformInput::MouseDown(MouseDownEvent {
-                button: MouseButton::Left,
-                position: choose,
-                click_count: 1,
-                ..MouseDownEvent::default()
-            }),
-            PlatformInput::MouseUp(MouseUpEvent {
-                button: MouseButton::Left,
-                position: choose,
-                click_count: 1,
-                ..MouseUpEvent::default()
-            }),
-        ] {
-            window.dispatch_event(event, cx);
-        }
         window.dispatch_keystroke(Keystroke::parse("enter").expect("the key parses"), cx);
     });
     wait_until(&mut visual, |visual| wizard_is_open(&view, visual));

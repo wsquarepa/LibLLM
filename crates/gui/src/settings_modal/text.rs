@@ -209,6 +209,17 @@ pub(crate) fn unsaved_report(asked: &[&'static str], error: &anyhow::Error) -> S
     }
 }
 
+/// Whether a write that failed with `error` left the setting called `name`, which it was to change,
+/// unsaved.
+pub(crate) fn left_unsaved(name: &str, error: &anyhow::Error) -> bool {
+    match error.downcast_ref() {
+        Some(SettingsWriteError::Refused(refusals)) => {
+            refusals.iter().any(|refusal| refusal.field() == name)
+        }
+        Some(SettingsWriteError::Config(_)) | None => true,
+    }
+}
+
 /// Why a write that failed with `error` keeps the action of `row` from starting, or `None` when
 /// it only refused settings that the action does not read.
 pub(crate) fn blocking_text(error: &anyhow::Error, row: Row) -> Option<String> {

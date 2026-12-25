@@ -254,8 +254,10 @@ impl TurnPromptPreviewPane {
                     ..HighlightStyle::default()
                 };
                 let highlights = preset.into_iter().map(|range| (range, tint));
-                StyledText::new(text)
-                    .with_highlights(highlights)
+                // Only the prompt is in the code font, where its drawn whitespace lines up.
+                div()
+                    .font_family(theme.mono_font_family.clone())
+                    .child(StyledText::new(text).with_highlights(highlights))
                     .into_any_element()
             }
         };
@@ -267,7 +269,6 @@ impl TurnPromptPreviewPane {
             .rounded(theme.radius)
             .border_1()
             .border_color(theme.border)
-            .font_family(theme.mono_font_family.clone())
             .text_sm()
             .child(body)
     }

@@ -1460,6 +1460,37 @@ async fn a_failed_summary_regeneration_keeps_the_text_and_reports_on_its_row(
 }
 
 #[gpui::test]
+async fn regenerate_says_that_it_waits_for_the_condensing_under_way(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = streaming_backend(&runtime, "Fine.");
+    summaries(&runtime, &server, summary_reply(), None);
+    let held = HeldReplies::start(&runtime, &server, |request| {
+        request.contains("/completions")
+    });
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (_view, mut visual, _) = open_chat(
+        cx,
+        &held.api_url,
+        &[
+            (Role::User, "Covered question"),
+            (Role::Summary, SUMMARY),
+            (Role::User, "Kept question"),
+        ],
+    );
+    let regenerate = leak(summary_regenerate_selector(1));
+
+    click(&mut visual, regenerate);
+    hover(&mut visual, leak(message_selector(1)));
+    hover(&mut visual, regenerate);
+    visual.executor().advance_clock(Duration::from_secs(1));
+    visual.run_until_parked();
+
+    assert!(rendered(&mut visual, "Wait for condensing to finish.").is_some());
+    held.release();
+}
+
+#[gpui::test]
 async fn editing_a_summary_whose_regeneration_failed_clears_the_failure(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, "Fine.");

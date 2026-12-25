@@ -294,10 +294,10 @@ impl ChatView {
                 .then_some(Blocked::MovingBranch)
                 .or_else(|| saving_edit.then_some(Blocked::SavingEdit))
                 .or_else(|| posting.then_some(Blocked::Replying)),
-            condensable: self
-                .can_condense()
-                .then_some(())
-                .ok_or_else(|| self.saving().or_else(replying)),
+            condensable: self.can_condense().then_some(()).ok_or_else(|| {
+                let condensing = || self.open.condensing.as_ref().map(|_| Blocked::Condensing);
+                self.saving().or_else(replying).or_else(condensing)
+            }),
             regenerating: node_id.is_some_and(|node_id| self.is_regenerating_summary(node_id)),
             editing: self.is_editing_row(index),
         };

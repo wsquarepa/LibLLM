@@ -271,8 +271,6 @@ pub struct AppView {
     chat: Entity<ChatView>,
     pending_geometry_save: Option<Task<()>>,
     closing: Closing,
-    /// What the last close request asked or reported, which may be closed by now.
-    close_dialog: Option<DialogId>,
     /// The reads and writes under way.
     work: Work,
     /// The one data operation that may run at a time.
@@ -450,7 +448,6 @@ impl AppView {
             chat,
             pending_geometry_save: None,
             closing: Closing::default(),
-            close_dialog: None,
             work: Work::default(),
             data_operations: DataOperations::default(),
             backup_points_reading: None,

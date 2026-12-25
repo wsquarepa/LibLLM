@@ -1,10 +1,12 @@
 //! A message typed and not sent: it waits in its own session, and closing the window asks first.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::mpsc::Sender;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use adamantine_core::config::Config;
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FeedbackText};
 use adamantine_gui::chat_view::{
@@ -12,7 +14,9 @@ use adamantine_gui::chat_view::{
     message_selector,
 };
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR};
+use adamantine_gui::library::system_prompt_editor::SystemPromptEditorStart;
 use adamantine_gui::sidebar::{NEW_CHAT_SELECTOR, SidebarEvent, row_selector};
+use adamantine_gui::startup::answer_quit_signal;
 use gpui::{
     Entity, Keystroke, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput, Point,
     TestAppContext, VisualTestContext,
@@ -303,6 +307,8 @@ async fn a_question_that_is_cancelled_ends_the_close_that_waited(cx: &mut TestAp
             type_text(&mut visual, "Not sent");
             assert!(!visual.simulate_close(), "the window would lose a message");
             visual.run_until_parked();
+            assert!(!visual.simulate_close(), "the window waits for the answer");
+            visual.run_until_parked();
 
             if escape {
                 press_unsettled(&mut visual, "escape");
@@ -353,6 +359,51 @@ async fn a_message_sent_after_a_close_is_cancelled_gets_its_whole_reply(cx: &mut
         stored_messages(&ids[0]).last(),
         Some(&(Role::Assistant, "Half a reply".to_owned()))
     );
+}
+
+#[gpui::test]
+async fn a_quit_signal_closes_the_window_under_the_question_about_an_unsent_message(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (startup, ids) = two_chats();
+    let (window, _view) = open_app_with(cx, Config::default(), startup);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    settle_stored_work(&mut visual);
+    click_row(&mut visual, &ids[0]);
+    type_message(&mut visual, "Not sent");
+    assert!(!visual.simulate_close());
+    visual.run_until_parked();
+    assert!(dialog_open(&mut visual));
+
+    let answered = cx.update(|cx| answer_quit_signal(window, cx));
+
+    assert_eq!(answered, std::ops::ControlFlow::Continue(()));
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+}
+
+#[gpui::test]
+async fn a_closing_question_that_gave_way_to_an_editor_is_asked_again(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let feedback = capture_feedback(cx);
+    let (startup, ids) = two_chats();
+    let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
+    click_row(&mut visual, &ids[0]);
+    type_message(&mut visual, "Not sent");
+    assert!(!visual.simulate_close());
+    visual.run_until_parked();
+
+    view.update(&mut visual, |view, cx| {
+        view.open_system_prompt_editor(SystemPromptEditorStart::New, Rc::new(|_, _, _, _| {}), cx);
+    });
+    settle_stored_work(&mut visual);
+    assert_eq!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR), None);
+    feedback.borrow_mut().clear();
+
+    assert!(!visual.simulate_close());
+    visual.run_until_parked();
+    assert!(last_question(&feedback).starts_with("The message"));
 }
 
 /// Clicks at `position` without letting any other work run.

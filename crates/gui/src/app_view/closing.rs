@@ -7,6 +7,7 @@ use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
 use adamantine_app::session_backup::{self, SessionBackup};
 use adamantine_core::text::error_chain;
 use gpui::{App, Context, Div, ParentElement as _, Styled as _, Window, div};
+use gpui_component::dialog::DialogId;
 use gpui_component::{ActiveTheme as _, WindowExt as _};
 
 use super::AppView;
@@ -64,6 +65,9 @@ pub(super) struct Closing {
     held: bool,
     /// What the user agreed to lose with the window.
     given_up: Unkept,
+    /// The question or report on screen that asks whether to close all the same. The attempt that
+    /// opened it has ended, and only its answer or a signal begins another one.
+    question: Option<DialogId>,
 }
 
 impl AppView {
@@ -90,8 +94,10 @@ impl AppView {
     /// on without what the question named and asks again about anything else.
     ///
     /// Whatever is asked, here or by the guard below, first ends the close that waits, with what
-    /// the user agreed to lose before ([`Self::stay_open`]): a question left unanswered or
-    /// cancelled leaves the window open for good. Only a signal is not taken back.
+    /// the user agreed to lose before ([`Self::stay_open`]). While a question about closing is on
+    /// screen a further interactive request does nothing, so one left unanswered or cancelled
+    /// leaves the window open until it is asked to close again. A signal takes the question away
+    /// and closes.
     ///
     /// A changed Library draft comes first: the request is refused and the
     /// unsaved-changes guard asks about the change. Discarding it, or saving it successfully, makes
@@ -114,6 +120,13 @@ impl AppView {
         self.save_geometry_now(window, cx);
         let request = self.closing.request.joined(request);
         self.closing.request = request;
+        if let Some(question) = self.closing.question {
+            if request == CloseRequest::Interactive {
+                return false;
+            }
+            self.closing.question = None;
+            window.close_dialog_by_id(question, cx);
+        }
         if request == CloseRequest::Interactive {
             let library = self.library();
             if library.is_some_and(|library| library.read(cx).saves_to_close_window()) {
@@ -226,21 +239,21 @@ impl AppView {
         (!unkept.is_within(&self.closing.given_up)).then_some(unkept)
     }
 
-    /// Keeps the window open and asks whether to close all the same, in place of what was asked
-    /// about closing before.
+    /// Keeps the window open and asks whether to close all the same.
     fn ask_to_discard(&mut self, unkept: Unkept, window: &mut Window, cx: &mut Context<Self>) {
         tracing::warn!(result = "refused", reason = "unsaved", "app_view.close");
         self.stay_open(cx);
-        self.withdraw_close_dialog(window, cx);
         let question = self.what_closing_discards(&unkept, cx);
         let this = cx.weak_entity();
         let discard = move |window: &mut Window, cx: &mut App| {
             this.update(cx, |view, cx| {
+                view.closing.question = None;
                 view.closing.given_up = unkept.clone();
                 view.close_window(window, cx);
             })
             .ok();
         };
+        let kept = Self::on_question_gone(cx);
         let dialog = confirm::destructive_or_cancelled(
             "Close the window",
             question,
@@ -248,17 +261,21 @@ impl AppView {
             window,
             cx,
             discard,
-            // The close is taken back already.
-            |_, _| {},
+            kept,
         );
-        self.close_dialog = Some(dialog);
+        self.closing.question = Some(dialog);
     }
 
-    /// Closes the dialog a close request opened before, if it is still open, so that a further
-    /// request never puts a second one over it.
-    fn withdraw_close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(dialog) = self.close_dialog.take() {
-            window.close_dialog_by_id(dialog, cx);
+    /// Lets the window be asked to close again, once the question about closing is gone without an
+    /// answer that closes it.
+    pub(super) fn forget_close_question(&mut self) {
+        self.closing.question = None;
+    }
+
+    fn on_question_gone(cx: &Context<Self>) -> impl Fn(&mut Window, &mut App) + use<> {
+        let this = cx.weak_entity();
+        move |_, cx| {
+            this.update(cx, |view, _| view.forget_close_question()).ok();
         }
     }
 
@@ -305,8 +322,8 @@ impl AppView {
 
     /// Ends the attempt to close, with everything that waits for it or was agreed to for it, so
     /// that the window stays open and the next request starts over. Every question or report on
-    /// the way out calls it before it opens. Call it with no data operation held, since it reads
-    /// the backup points again.
+    /// the way out calls it before it opens. The backup points cannot be read again while the
+    /// attempt holds a data operation. [`Self::while_closing`] then reads them once that ends.
     fn stay_open(&mut self, cx: &mut Context<Self>) {
         self.closing = Closing {
             attempt: self.closing.attempt + 1,
@@ -356,10 +373,10 @@ impl AppView {
     ) {
         let given_up = std::mem::take(&mut self.closing.given_up);
         self.stay_open(cx);
-        self.withdraw_close_dialog(window, cx);
         let this = cx.weak_entity();
         let close = move |window: &mut Window, cx: &mut App| {
             this.update(cx, |view, cx| {
+                view.closing.question = None;
                 view.closing.given_up = given_up.clone();
                 view.closing.progress = CloseProgress::BackupAttempted;
                 view.close_window(window, cx);
@@ -373,11 +390,12 @@ impl AppView {
                 label: "Close without a backup",
                 selector: CLOSE_WITHOUT_BACKUP_SELECTOR,
                 chosen: Rc::new(close),
+                dismissed: Rc::new(Self::on_question_gone(cx)),
             },
             window,
             cx,
         );
-        self.close_dialog = Some(dialog);
+        self.closing.question = Some(dialog);
     }
 
     fn hand_over_note(&mut self, cx: &mut Context<Self>) {
@@ -531,9 +549,9 @@ impl AppView {
     }
 
     /// Snapshots the open data directory with the backup settings `config.toml` holds now, as
-    /// 3.x did after a session, off the foreground thread. A directory whose database could not be opened again after a loan
-    /// is not backed up, and neither is one whose backup index cannot open, which the backup
-    /// would fail on: the window closes without it.
+    /// 3.x did after a session, off the foreground thread. A directory whose database could not be
+    /// opened again after a loan is not backed up, and neither is one whose backup index cannot
+    /// open, which the backup would fail on: the window closes without it.
     fn take_close_backup(
         &mut self,
         operation: DataOperationGuard,

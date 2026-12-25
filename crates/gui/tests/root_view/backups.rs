@@ -1074,6 +1074,30 @@ async fn a_backup_that_fails_on_closing_is_reported_with_a_way_to_close_without_
     wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
 }
 
+#[gpui::test]
+async fn a_window_kept_open_after_its_closing_backup_failed_stays_open(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    let backups = adamantine_config::data_dir().join("backups");
+    // A file where the backups directory belongs makes the snapshot fail.
+    std::fs::write(&backups, "").expect("file is written");
+    assert!(!visual.simulate_close());
+    wait_until(&mut visual, |visual| {
+        rendered(visual, CLOSE_WITHOUT_BACKUP_SELECTOR).is_some()
+    });
+    std::fs::remove_file(&backups).expect("file is removed");
+
+    assert!(!visual.simulate_close(), "the window waits for the answer");
+    visual.simulate_keystrokes("escape");
+    visual.run_until_parked();
+    wait_for_the_closing_backup_to_end(&view, &mut visual);
+    visual.run_until_parked();
+
+    assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+    assert!(!visual.simulate_close());
+    wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+}
+
 /// Opens Data & security of a plaintext directory and takes a first backup point there.
 fn data_and_security_with_one_point(
     cx: &mut TestAppContext,

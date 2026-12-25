@@ -402,14 +402,14 @@ impl ChatView {
             .text_size(SECONDARY_SIZE)
             .text_color(cx.theme().muted_foreground)
             .child(NO_REPLY_YET);
-        let retry = (RETRY_SELECTOR, Self::last_reply_button(cx));
+        let retry = (RETRY_SELECTOR, Self::last_reply_button("Retry", cx));
         Some(line_with_button(text, Some(retry)).debug_selector(|| UNANSWERED_SELECTOR.to_owned()))
     }
 
-    /// The Retry that asks for the reply to the last message.
-    fn last_reply_button(cx: &mut Context<Self>) -> Button {
+    /// The button that asks for the reply to the last message.
+    fn last_reply_button(label: &'static str, cx: &mut Context<Self>) -> Button {
         Button::new(RETRY_SELECTOR)
-            .label("Retry")
+            .label(label)
             .on_click(cx.listener(|view, _, window, cx| {
                 view.begin(Asked::LastReply, window, cx);
             }))
@@ -707,8 +707,11 @@ impl ChatView {
                 .on_click(cx.listener(|view, _, window, cx| view.retry_failed(window, cx)));
             Some((RETRY_SELECTOR, retry))
         } else {
-            self.awaits_reply(cx)
-                .then(|| (RETRY_SELECTOR, Self::last_reply_button(cx)))
+            // The failure may be of something else, such as a fork, which this does not repeat.
+            self.awaits_reply(cx).then(|| {
+                let retry = Self::last_reply_button("Retry reply", cx);
+                (RETRY_SELECTOR, retry)
+            })
         };
         let reason = summed_up_line(
             CHAT_ERROR_SELECTOR,

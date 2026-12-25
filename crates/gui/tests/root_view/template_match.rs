@@ -570,7 +570,7 @@ async fn under_always_a_confident_match_is_switched_to_and_announced(cx: &mut Te
         matching(ServerTemplateMatch::Always),
     );
 
-    wait_until(&mut visual, |_| instruct_default().is_some());
+    wait_until(&mut visual, |_| !shown.borrow().is_empty());
 
     assert_eq!(instruct_default(), Some(chatml().to_string()));
     assert_toast_text(
@@ -712,7 +712,7 @@ async fn under_always_forget_leaves_an_instruct_preset_chosen_after_the_switch(
         CHATML_TEMPLATE,
         matching(ServerTemplateMatch::Always),
     );
-    wait_until(&mut visual, |_| instruct_default().is_some());
+    wait_until(&mut visual, |_| !shown.borrow().is_empty());
     let llama = builtin_instruct("Llama 3 Instruct");
     stored_database()
         .record_template_dismissal("another model's template")

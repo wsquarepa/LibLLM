@@ -178,6 +178,12 @@ impl Backups {
         };
     }
 
+    /// Whether Settings is so narrow that controls wrap below their text, as of the last
+    /// [`Self::fit`].
+    pub(super) fn is_narrow(&self) -> bool {
+        self.row_height == NARROW_POINT_ROW_HEIGHT
+    }
+
     /// Whether the backup actions cannot run now: a data operation runs, which they have to
     /// wait for, or the backup index cannot open.
     pub(super) fn actions_blocked(&self) -> bool {
@@ -424,7 +430,7 @@ impl SettingsModal {
         let label = SharedString::from(format!("{when}, {}", facts.join(", ")));
         let shown_facts = facts.join(" \u{b7} ");
         let buttons = Some(self.point_action_buttons(point, cx));
-        let (beside, below) = if self.backups.row_height == NARROW_POINT_ROW_HEIGHT {
+        let (beside, below) = if self.backups.is_narrow() {
             (None, buttons)
         } else {
             (buttons, None)

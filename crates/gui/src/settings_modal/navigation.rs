@@ -2,10 +2,12 @@
 
 use gpui::{Context, Pixels, Role, Styled, Window, div, prelude::*, px};
 use gpui_component::input::Input;
-use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, v_flex};
+use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, v_flex};
 
 use super::rows::CONTROL_HEIGHT;
-use super::{NAV_SELECTOR, SEARCH_SELECTOR, Section, SettingsModal, section_selector};
+use super::{
+    NAV_SELECTOR, RAIL_SELECTOR, SEARCH_SELECTOR, Section, SettingsModal, section_selector,
+};
 use crate::dialog_controls::inner_corner;
 use crate::keyboard::{
     CursorDirection, NextItem, PreviousItem, SETTINGS_RAIL_CONTEXT, cursor_index,
@@ -38,12 +40,12 @@ impl SettingsModal {
     fn rail(&self, cx: &Context<Self>) -> impl IntoElement {
         let shown = self.shown_section(cx);
         v_flex()
-            .id("settings-rail")
+            .id(RAIL_SELECTOR)
+            .debug_selector(|| RAIL_SELECTOR.to_owned())
             .key_context(SETTINGS_RAIL_CONTEXT)
             .track_focus(&self.rail_focus)
             .role(Role::ListBox)
             .aria_label("Settings sections")
-            .flex_1()
             .gap(NAV_GAP)
             // Pulled out by the outline's width, so the entries line up with the search field.
             .m(-theme::FOCUS_RING_WIDTH)
@@ -71,7 +73,7 @@ impl SettingsModal {
                     .map(|entry| {
                         let fill = cx.theme().sidebar_accent;
                         if Some(section) == shown {
-                            entry.font_medium().bg(fill)
+                            entry.bg(fill)
                         } else {
                             entry.hover(move |entry| entry.bg(fill.opacity(0.5)))
                         }

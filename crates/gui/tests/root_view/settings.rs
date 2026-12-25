@@ -28,8 +28,9 @@ use adamantine_gui::settings_modal::{
     BREADCRUMB_SELECTOR, CHAT_WIDTH_SELECTOR, CLOSE_SELECTOR, CONDENSING_ENABLED_SELECTOR,
     ConnectionTest, DEFAULT_PERSONA_EDIT_SELECTOR, DEFAULT_PERSONA_MARKER_SELECTOR,
     DEFAULT_PERSONA_SELECTOR, EMPTY_SEARCH_SELECTOR, FILES_ENABLED_SELECTOR, Field, NAV_SELECTOR,
-    Row, SEARCH_SELECTOR, SEND_WITH_ENTER_SELECTOR, SETTINGS_SELECTOR, SUMMARY_API_URL_SELECTOR,
-    Section, TEST_CONNECTION_SELECTOR, THEME_MARKER_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
+    RAIL_SELECTOR, REBUILD_INDEX_SELECTOR, Row, SEARCH_SELECTOR, SEND_WITH_ENTER_SELECTOR,
+    SETTINGS_SELECTOR, SUMMARY_API_URL_SELECTOR, Section, TEST_CONNECTION_SELECTOR,
+    THEME_MARKER_SELECTOR, THEME_SELECT_EDIT_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
     chat_width_option_selector, default_persona_option_selector, number_selector,
     option_title_selector, preset_edit_selector, preset_option_selector, preset_select_selector,
     preset_unresolved_selector, prompt_expand_selector, prompt_reset_selector, prompt_selector,
@@ -271,6 +272,163 @@ async fn narrow_settings_keep_the_persona_label_and_both_controls_readable(
     );
 }
 
+/// The window sizes a layout is checked at: the default one and the smallest.
+fn resize_to_minimum(visual: &mut VisualTestContext) {
+    visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+async fn edit_buttons_stand_left_of_their_select_while_it_ends_the_row(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::Generation);
+
+    let row = bounds_of(&mut visual, "settings-row-instruct-preset");
+    let select = bounds_of(&mut visual, preset_select_selector(PresetKind::Instruct));
+    let edit = bounds_of(
+        &mut visual,
+        leak(preset_edit_selector(PresetKind::Instruct)),
+    );
+    let without_edit = bounds_of(&mut visual, "settings-server-template-match");
+    assert_eq!(select.right(), row.right());
+    assert_eq!(without_edit.right(), row.right());
+    assert_eq!(select.left() - edit.right(), px(8.));
+
+    resize_to_minimum(&mut visual);
+    let row = bounds_of(&mut visual, "settings-row-instruct-preset");
+    let select = bounds_of(&mut visual, preset_select_selector(PresetKind::Instruct));
+    let edit = bounds_of(
+        &mut visual,
+        leak(preset_edit_selector(PresetKind::Instruct)),
+    );
+    assert_eq!(
+        select.left(),
+        row.left(),
+        "a wrapped select starts its line"
+    );
+    assert_eq!(edit.left() - select.right(), px(8.));
+}
+
+#[gpui::test]
+async fn every_edit_button_says_what_it_opens(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_, mut visual) = open_with_themes(cx, Config::default(), [paper()]);
+    let tooltip_of = |visual: &mut VisualTestContext, button: &'static str, text| {
+        hover(visual, button);
+        visual
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        visual.run_until_parked();
+        assert!(rendered(visual, text).is_some(), "{button}: {text}");
+    };
+
+    open_settings_at(&mut visual, Section::General);
+    tooltip_of(
+        &mut visual,
+        DEFAULT_PERSONA_EDIT_SELECTOR,
+        "Choose a persona to edit it",
+    );
+    click(&mut visual, section_selector(Section::Appearance));
+    tooltip_of(
+        &mut visual,
+        THEME_SELECT_EDIT_SELECTOR,
+        "Edit a copy in the Library",
+    );
+    click(&mut visual, THEME_SELECTOR);
+    click(&mut visual, leak(theme_option_selector(&custom("Paper"))));
+    tooltip_of(
+        &mut visual,
+        THEME_SELECT_EDIT_SELECTOR,
+        "Edit in the Library",
+    );
+    click(&mut visual, section_selector(Section::Generation));
+    tooltip_of(
+        &mut visual,
+        leak(preset_edit_selector(PresetKind::Instruct)),
+        "Edit in the Library",
+    );
+}
+
+#[gpui::test]
+async fn a_prompt_box_runs_under_its_buttons_over_the_whole_row(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let (_, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings(&mut visual);
+    find_setting(&mut visual, "file summary prompt");
+    let expand = leak(prompt_expand_selector(PromptKind::File));
+    let reset = leak(prompt_reset_selector(PromptKind::File));
+
+    for minimum in [false, true] {
+        if minimum {
+            resize_to_minimum(&mut visual);
+        }
+        let row = bounds_of(&mut visual, "settings-row-file-summary-prompt");
+        let area = bounds_of(&mut visual, prompt_selector(PromptKind::File));
+        let buttons = [
+            bounds_of(&mut visual, expand),
+            bounds_of(&mut visual, reset),
+        ];
+        assert_eq!((area.left(), area.right()), (row.left(), row.right()));
+        assert!(area.top() - buttons[0].bottom() >= px(8.), "{area:?}");
+        assert_eq!(buttons[1].left() - buttons[0].right(), px(8.));
+
+        click(&mut visual, expand);
+        assert!(
+            bounds_of(&mut visual, prompt_selector(PromptKind::File))
+                .size
+                .height
+                > area.size.height
+        );
+        assert_eq!(
+            [
+                bounds_of(&mut visual, expand),
+                bounds_of(&mut visual, reset)
+            ],
+            buttons,
+            "Collapse stands where Expand did, and moves nothing beside it"
+        );
+        click(&mut visual, expand);
+    }
+}
+
+#[gpui::test]
+async fn a_wrapped_control_stands_clear_of_its_text_and_a_result_starts_where_the_text_does(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    take_points(1);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    resize_to_minimum(&mut visual);
+    open_settings_at(&mut visual, Section::DataSecurity);
+    let description = bounds_of(
+        &mut visual,
+        "settings-description-Use this when backup points are missing from the list",
+    );
+    let button = bounds_of(&mut visual, REBUILD_INDEX_SELECTOR);
+    assert!(
+        description.size.height > px(20.),
+        "two lines: {description:?}"
+    );
+    assert_eq!(button.top() - description.bottom(), px(8.));
+
+    click_in_settings(&mut visual, REBUILD_INDEX_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        rebuild_result(&view, visual).is_some()
+    });
+
+    let status = bounds_of(
+        &mut visual,
+        leak(settings_status_selector(Row::RebuildIndex)),
+    );
+    let button = bounds_of(&mut visual, REBUILD_INDEX_SELECTOR);
+    assert_eq!(
+        button.top() - status.top(),
+        description.size.height + px(8.)
+    );
+}
+
 #[gpui::test]
 async fn settings_is_laid_out_as_its_design_frame(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
@@ -297,6 +455,12 @@ async fn settings_is_laid_out_as_its_design_frame(cx: &mut TestAppContext) {
     assert_eq!(general.left(), search.left());
     assert_eq!(general.top(), search.bottom() + px(12.));
     assert_eq!(connection.top(), general.bottom() + px(2.));
+    let about = shown(section_selector(Section::About));
+    let rail = shown(RAIL_SELECTOR);
+    assert!(
+        rail.bottom() - about.bottom() < px(8.),
+        "the keyboard frame goes round the sections only: {rail:?} {about:?}"
+    );
 
     let close = shown(CLOSE_SELECTOR);
     assert_eq!(close.size, size(px(32.), px(32.)));

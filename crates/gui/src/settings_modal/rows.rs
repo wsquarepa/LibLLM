@@ -4,8 +4,9 @@
 use adamantine_app::remembered_device::Gate;
 use adamantine_app::settings::{NumberSetting, PromptKind, SettingChange};
 use gpui::{
-    AnyElement, App, Context, InteractiveElement as _, IntoElement, Length, ParentElement, Pixels,
-    SharedString, Styled, div, prelude::FluentBuilder as _, px, relative, transparent_black,
+    AnyElement, App, ClickEvent, Context, InteractiveElement as _, IntoElement, Length,
+    ParentElement, Pixels, SharedString, Styled, Window, div, prelude::FluentBuilder as _, px,
+    relative, transparent_black,
 };
 use gpui_component::Sizable as _;
 use gpui_component::button::{Button, ButtonVariants as _};
@@ -38,6 +39,7 @@ use crate::feedback_line::{FeedbackLine, Tone, feedback_line};
 use crate::theme::type_scale::{
     BASE_LINE_HEIGHT, SECONDARY_SIZE, SUPPORTING_LINE_HEIGHT, SUPPORTING_SIZE,
 };
+use crate::tooltip::tooltipped;
 
 /// The error marker of a theme select whose configured theme is missing or invalid.
 const THEME_NOT_LOADED: &str = "Could not be loaded";
@@ -52,6 +54,18 @@ const ROW_GAP: Pixels = px(16.);
 const ROW_PADDING_Y: Pixels = px(10.);
 const ROW_DIVIDER: Pixels = px(1.);
 const ROW_TEXT_GAP: Pixels = px(2.);
+/// Between a row's text and a control on a line of its own below it.
+const ROW_WRAP_GAP: Pixels = px(8.);
+/// Between controls that stand side by side.
+const CONTROL_GAP: Pixels = px(8.);
+/// Wide enough for "Collapse", so that "Expand" turning into it moves nothing.
+const EXPAND_WIDTH: Pixels = px(96.);
+
+/// What the Edit… buttons say on hover: what they open, or why they are greyed.
+const EDIT_IN_LIBRARY: &str = "Edit in the Library";
+const EDIT_COPY_IN_LIBRARY: &str = "Edit a copy in the Library";
+const LOCKED_PRESET: &str = "A locked preset cannot be edited";
+const NO_PERSONA_TO_EDIT: &str = "Choose a persona to edit it";
 
 /// Whether a row is divided from the one below it.
 #[derive(Clone, Copy)]
@@ -103,7 +117,8 @@ fn status_line(row: Row, status: RowStatus) -> FeedbackLine {
 
 /// A title over its description and any note, with the control at the right and `divider`
 /// below. A `status` is drawn over the description, which keeps its space, so that the row is
-/// the same height with it and without.
+/// the same height with it and without. A child added to the line at full width runs under
+/// both.
 fn line(
     title: impl Into<SharedString>,
     description: Option<SharedString>,
@@ -119,7 +134,7 @@ fn line(
         .w_full()
         .flex_wrap()
         .gap_x(ROW_GAP)
-        .gap_y(ROW_TEXT_GAP)
+        .gap_y(ROW_WRAP_GAP)
         .py(ROW_PADDING_Y)
         .border_b(ROW_DIVIDER)
         .border_color(match divider {
@@ -153,7 +168,9 @@ fn line(
                                 .text_color(cx.theme().muted_foreground)
                                 .child(description)
                         }))
-                        .children(status.map(|status| h_flex().absolute().inset_0().child(status)))
+                        .children(status.map(|status| {
+                            h_flex().absolute().inset_0().items_start().child(status)
+                        }))
                 }))
                 .children(note),
         )
@@ -233,13 +250,39 @@ fn button(selector: impl Into<SharedString>, button: Button) -> AnyElement {
         .into_any_element()
 }
 
-/// `select` with its Edit… button.
-fn select_with_edit(select: AnyElement, edit: AnyElement) -> AnyElement {
+/// The Edit… button of the select in the row titled `title`, with `tooltip` on hover.
+fn edit_button(
+    selector: impl Into<SharedString>,
+    title: &str,
+    tooltip: &'static str,
+    disabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let selector = selector.into();
+    let button = Button::new(selector.clone())
+        .label("Edit…")
+        .accessibility_label(format!("Edit the {title}"))
+        .disabled(disabled)
+        .on_click(on_click);
+    tooltipped(selector, Some(tooltip.into()), button)
+        .flex_shrink_0()
+        .into_any_element()
+}
+
+/// `select` with its Edit… button. The select ends at the row's right edge, as selects without
+/// a button do; in a `narrow` window, where the control wraps to its own line, the select
+/// starts the line, as they do there.
+fn select_with_edit(select: AnyElement, edit: AnyElement, narrow: bool) -> AnyElement {
+    let [first, second] = if narrow {
+        [select, edit]
+    } else {
+        [edit, select]
+    };
     h_flex()
         .max_w_full()
-        .gap(ROW_TEXT_GAP)
-        .child(select)
-        .child(edit)
+        .gap(CONTROL_GAP)
+        .child(first)
+        .child(second)
         .into_any_element()
 }
 
@@ -301,19 +344,26 @@ impl SettingsModal {
                     SELECT_WIDTH,
                     Select::new(&self.default_persona.select).accessibility_label(title),
                 );
-                let edit = button(
+                let tooltip = if target.is_some() {
+                    EDIT_IN_LIBRARY
+                } else {
+                    NO_PERSONA_TO_EDIT
+                };
+                let edit = edit_button(
                     DEFAULT_PERSONA_EDIT_SELECTOR,
-                    Button::new(DEFAULT_PERSONA_EDIT_SELECTOR)
-                        .label("Edit…")
-                        .accessibility_label(format!("Edit the {title}"))
-                        .disabled(target.is_none())
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            if let Some(id) = &target {
-                                cx.emit(SettingsEvent::EditPersona(id.clone()));
-                            }
-                        })),
+                    title,
+                    tooltip,
+                    target.is_none(),
+                    cx.listener(move |_, _, _, cx| {
+                        if let Some(id) = &target {
+                            cx.emit(SettingsEvent::EditPersona(id.clone()));
+                        }
+                    }),
                 );
-                (marker, select_with_edit(select, edit))
+                (
+                    marker,
+                    select_with_edit(select, edit, self.backups.is_narrow()),
+                )
             }
             Row::Theme => {
                 let select = Select::new(&self.theme.select).accessibility_label(title);
@@ -324,16 +374,23 @@ impl SettingsModal {
                     ),
                     None => (None, select),
                 };
-                let edit = button(
+                // A built-in, or a theme that is not listed, is edited as a new copy.
+                let tooltip = if self.custom_theme_shown(cx) {
+                    EDIT_IN_LIBRARY
+                } else {
+                    EDIT_COPY_IN_LIBRARY
+                };
+                let edit = edit_button(
                     THEME_SELECT_EDIT_SELECTOR,
-                    Button::new(THEME_SELECT_EDIT_SELECTOR)
-                        .label("Edit…")
-                        .accessibility_label(format!("Edit the {title}"))
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::EditTheme))),
+                    title,
+                    tooltip,
+                    false,
+                    cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::EditTheme)),
                 );
+                let select = select_box(THEME_SELECTOR, SELECT_WIDTH, select);
                 (
                     marker,
-                    select_with_edit(select_box(THEME_SELECTOR, SELECT_WIDTH, select), edit),
+                    select_with_edit(select, edit, self.backups.is_narrow()),
                 )
             }
             Row::ChatWidth => (
@@ -409,22 +466,21 @@ impl SettingsModal {
                     SELECT_WIDTH,
                     Select::new(self.presets.get(kind)).accessibility_label(title),
                 );
-                let edit = button(
+                let edit = edit_button(
                     preset_edit_selector(kind),
-                    Button::new(preset_edit_selector(kind))
-                        .label("Edit…")
-                        .accessibility_label(format!("Edit the {title}"))
-                        .disabled(locked)
-                        .tooltip(if locked {
-                            "A locked preset cannot be edited"
-                        } else {
-                            "Edit in the Library"
-                        })
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(SettingsEvent::EditPreset(kind));
-                        })),
+                    title,
+                    if locked {
+                        LOCKED_PRESET
+                    } else {
+                        EDIT_IN_LIBRARY
+                    },
+                    locked,
+                    cx.listener(move |_, _, _, cx| cx.emit(SettingsEvent::EditPreset(kind))),
                 );
-                (warning, select_with_edit(select, edit))
+                (
+                    warning,
+                    select_with_edit(select, edit, self.backups.is_narrow()),
+                )
             }
             Row::ServerTemplateMatch => (
                 None,
@@ -481,7 +537,7 @@ impl SettingsModal {
                 self.text_control(TextSetting::SummaryUrl, FIELD_WIDTH, title, disabled),
             ),
             Row::Prompt(kind) => (
-                Some(self.prompt_text_area(kind, title, disabled, locked_note)),
+                locked_note,
                 self.prompt_buttons(kind, disabled, cx).into_any_element(),
             ),
             Row::Passkey => (
@@ -613,7 +669,17 @@ impl SettingsModal {
         };
         let status =
             status.map(|status| status_line(row, status).action(action).into_any_element());
+        // A prompt's text area runs under its buttons, which stay put when it grows.
+        let area = match row {
+            Row::Prompt(kind) => {
+                let setting = TextSetting::Prompt(kind);
+                let area = self.text_control(setting, relative(1.), title, disabled);
+                Some(div().w_full().child(area))
+            }
+            _ => None,
+        };
         line(title, description, status, extra, control, divider, cx)
+            .children(area)
             .debug_selector(move || settings_row_selector(row))
             .into_any_element()
     }
@@ -634,22 +700,6 @@ impl SettingsModal {
             .into_any_element()
     }
 
-    /// The text area of a prompt, with what locks it above it.
-    fn prompt_text_area(
-        &self,
-        kind: PromptKind,
-        title: &'static str,
-        read_only: bool,
-        locked_note: Option<AnyElement>,
-    ) -> AnyElement {
-        let area = self.text_control(TextSetting::Prompt(kind), relative(1.), title, read_only);
-        v_flex()
-            .gap(ROW_TEXT_GAP)
-            .children(locked_note)
-            .child(area)
-            .into_any_element()
-    }
-
     /// Expand and Reset to default, which sit beside a prompt's title.
     fn prompt_buttons(
         &self,
@@ -661,10 +711,11 @@ impl SettingsModal {
         let expanded = entry.expanded;
         let is_default = entry.text(cx) == kind.default_text();
         h_flex()
-            .gap(ROW_TEXT_GAP)
+            .gap(CONTROL_GAP)
             .child(button(
                 prompt_expand_selector(kind),
                 Button::new(prompt_expand_selector(kind))
+                    .w(EXPAND_WIDTH)
                     .label(if expanded { "Collapse" } else { "Expand" })
                     .on_click(cx.listener(move |view, _, _, cx| view.toggle_prompt(kind, cx))),
             ))

@@ -79,6 +79,8 @@ pub const SETTINGS_SELECTOR: &str = "settings";
 pub const CLOSE_SELECTOR: &str = "settings-close";
 pub const SEARCH_SELECTOR: &str = "settings-search";
 pub const NAV_SELECTOR: &str = "settings-nav";
+/// Names the list of sections, whose frame shows that it has the keyboard.
+pub const RAIL_SELECTOR: &str = "settings-rail";
 pub const BREADCRUMB_SELECTOR: &str = "settings-breadcrumb";
 pub const EMPTY_SEARCH_SELECTOR: &str = "settings-no-match";
 pub const SEND_WITH_ENTER_SELECTOR: &str = "settings-send-with-enter";
@@ -892,6 +894,15 @@ impl SettingsModal {
             .names
             .iter()
             .find(|listed| same_theme_name(listed, name))
+    }
+
+    /// Whether the saved theme is a custom one that the select lists, which Edit… opens itself.
+    fn custom_theme_shown(&self, cx: &App) -> bool {
+        self.saved(cx)
+            .appearance
+            .theme
+            .custom_name()
+            .is_some_and(|name| self.listed_theme(name).is_some())
     }
 
     /// The theme the select shows as chosen.

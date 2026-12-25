@@ -1060,7 +1060,7 @@ async fn a_damaged_plaintext_database_names_the_way_back(cx: &mut TestAppContext
     );
 }
 
-/// The commands for a plaintext directory cannot open encrypted backups.
+/// Once the salt is back, the commands for a plaintext directory are refused.
 #[gpui::test]
 async fn an_encrypted_directory_that_lost_its_salt_is_told_to_put_it_back_first(
     cx: &mut TestAppContext,
@@ -1079,6 +1079,7 @@ async fn an_encrypted_directory_that_lost_its_salt_is_told_to_put_it_back_first(
     let salt = message.find("put the .salt file back first");
     let commands = message.find("recover restore <id>");
     assert!(salt.is_some() && salt < commands, "{message}");
+    assert!(!message.contains("--no-encrypt"), "{message}");
 }
 
 #[gpui::test]

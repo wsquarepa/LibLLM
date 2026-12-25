@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::{fmt, io};
 
-use adamantine_backup::index::backup_file_ids;
+use adamantine_backup::index::{backup_file_ids, load_index};
 use adamantine_config::ConfigError;
 use adamantine_core::crypto::{
     self, CryptoError, DerivedKey, KeySet, SALT_LEN, derive_key_set, with_suffix,
@@ -439,17 +439,29 @@ pub fn classify(path: &Path) -> Result<DataDirState, DataDirError> {
 
 /// How `admc` is called on `path` once it holds data. Plain `admc` only reaches the platform default,
 /// and that one only when it is encrypted, since `--no-encrypt` needs `--data`.
+///
+/// Without a `.salt` the directory counts as plaintext, unless its newest backup is encrypted: then
+/// it has lost that file, and `--no-encrypt` is refused once it is back. A backup index that is
+/// missing, empty or unreadable does not say, so the directory still counts as plaintext.
 pub fn cli_command(path: &Path) -> String {
     cli_command_unless_default(path, &adamantine_config::default_data_dir())
 }
 
 fn cli_command_unless_default(path: &Path, default: &Path) -> String {
-    let plaintext = matches!(path.join(SALT_FILE).try_exists(), Ok(false));
+    let plaintext =
+        matches!(path.join(SALT_FILE).try_exists(), Ok(false)) && !newest_backup_is_encrypted(path);
     match (plaintext, path == default) {
         (true, _) => format!("admc {} --no-encrypt", data_flag(path)),
         (false, true) => "admc".to_owned(),
         (false, false) => format!("admc {}", data_flag(path)),
     }
+}
+
+/// Whether the backup index of the directory `path` says that its newest backup is encrypted. An
+/// index that cannot be read says nothing.
+fn newest_backup_is_encrypted(path: &Path) -> bool {
+    load_index(&path.join("backups/index.json"))
+        .is_ok_and(|index| index.entries.last().is_some_and(|newest| newest.encrypted))
 }
 
 /// The flag that gives `admc` the directory `path`, quoted for a shell.
@@ -987,6 +999,8 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
 
+    use adamantine_backup::snapshot::create_snapshot;
+    use adamantine_core::config::BackupConfig;
     use adamantine_core::regex_rules::{RegexRule, Scope, Target};
     use adamantine_core::text::error_chain;
     use adamantine_storage::db::migrations::rewind::{rewind_schema, stamp_newer_schema};
@@ -1041,11 +1055,18 @@ mod tests {
     fn the_cli_command_reaches_the_directory_as_it_is_encrypted() {
         let encrypted = tempfile::tempdir().unwrap();
         fs::write(encrypted.path().join(".salt"), [0; 16]).unwrap();
+        let salt_lost = tempfile::tempdir().unwrap();
+        let (_database, keys) =
+            set_up_passkey(salt_lost.path(), Zeroizing::new("a passkey".to_owned())).unwrap();
+        create_snapshot(salt_lost.path(), Some(&keys), &BackupConfig::default()).unwrap();
+        fs::remove_file(salt_lost.path().join(".salt")).unwrap();
         let plaintext = tempfile::tempdir().unwrap();
         let elsewhere = Path::new("/elsewhere");
         for (directory, default, flags) in [
             (&encrypted, encrypted.path(), None),
             (&encrypted, elsewhere, Some("")),
+            (&salt_lost, salt_lost.path(), None),
+            (&salt_lost, elsewhere, Some("")),
             (&plaintext, plaintext.path(), Some(" --no-encrypt")),
             (&plaintext, elsewhere, Some(" --no-encrypt")),
         ] {

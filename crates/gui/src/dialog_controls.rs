@@ -8,8 +8,8 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyView, App, Bounds, Div, ElementId, Entity, FocusHandle, Pixels, Role, ScrollHandle,
-    SharedString, Size, Stateful, Styled, Window, div, point, prelude::*, px, size,
+    AnyView, App, Bounds, Div, ElementId, Entity, FocusHandle, Focusable as _, Pixels, Role,
+    ScrollHandle, SharedString, Size, Stateful, Styled, Window, div, point, prelude::*, px, size,
 };
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::dialog::{Cancel, Dialog, DialogEntrance};

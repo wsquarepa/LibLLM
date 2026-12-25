@@ -23,6 +23,9 @@ use crate::tooltip::tooltipped;
 
 const ROW_HEIGHT: Pixels = px(60.);
 const INVALID_ROW_HEIGHT: Pixels = px(88.);
+/// The share of the text colour in a swatch's edge, which then stands apart from the panel and the
+/// selected row even where the swatch has their colour.
+const SWATCH_EDGE_OPACITY: f32 = 0.3;
 pub(super) const COLOUR_LABELS: [&str; 4] = ["Background", "Foreground", "Primary", "Accent"];
 
 /// How the configuration uses a valid theme.
@@ -257,7 +260,7 @@ pub(super) fn swatch(
         .role(Role::Image)
         .aria_label(label)
         .border_1()
-        .border_color(cx.theme().border)
+        .border_color(cx.theme().foreground.opacity(SWATCH_EDGE_OPACITY))
         .rounded_sm()
         .bg(colour.background)
 }

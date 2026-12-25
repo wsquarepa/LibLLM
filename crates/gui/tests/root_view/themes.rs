@@ -37,8 +37,8 @@ use adamantine_gui::sidebar::message_hits::{SnippetColours, snippet_colours};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use adamantine_gui::theme::contrast::{WCAG_AA_TEXT_CONTRAST, contrast_ratio};
 use gpui::{
-    Entity, Pixels, ScrollDelta, ScrollEvent, SharedString, TestAppContext, VisualTestContext,
-    point, px, rgb, size,
+    Entity, Hsla, Pixels, ScrollDelta, ScrollEvent, SharedString, TestAppContext,
+    VisualTestContext, point, px, rgb, size,
 };
 use gpui_component::highlighter::{HighlightTheme, HighlightThemeStyle};
 use gpui_component::{
@@ -1126,6 +1126,49 @@ async fn default_marks_the_built_in_it_shows_as_in_use_and_each_swatch_names_its
     visual.run_until_parked();
 
     assert!(rendered(&mut visual, "Accent").is_some());
+}
+
+/// The colour of the border painted around `selector`'s box.
+fn border_of(visual: &mut VisualTestContext, selector: &'static str) -> Hsla {
+    let bounds = bounds_of(visual, selector);
+    visual.update(|window, _| {
+        let area = bounds.scale(window.scale_factor());
+        window
+            .painted_quads()
+            .into_iter()
+            .find(|quad| quad.bounds == area && quad.border_widths.top.as_f32() > 0.)
+            .expect("a border is painted")
+            .border_color
+    })
+}
+
+#[gpui::test]
+async fn a_swatch_of_the_panels_own_colour_still_has_an_edge(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let mut config = Config::default();
+    config.appearance.theme = ThemeChoice::Dark;
+    let (_view, mut visual) = open_with_themes(cx, config, []);
+    show_themes(&mut visual);
+    click(&mut visual, "library-theme-row-Dark");
+
+    for selector in [
+        "library-theme-row-Dark-accent",
+        "library-theme-preview-accent",
+    ] {
+        draw_again(&mut visual);
+        let border = border_of(&mut visual, selector);
+        let (panel, selected_row, swatch) = visual.update(|_, cx| {
+            let theme = Theme::global(cx);
+            (theme.muted, theme.accent, theme.accent)
+        });
+        for behind in [panel, selected_row, swatch] {
+            assert_ne!(
+                behind.blend(border),
+                behind,
+                "{selector}: the edge stands apart from {behind:?}"
+            );
+        }
+    }
 }
 
 #[gpui::test]

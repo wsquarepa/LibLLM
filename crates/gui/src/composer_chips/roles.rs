@@ -42,7 +42,7 @@ pub(super) fn menu(roles: &Roles) -> Menu {
         }
     };
     Menu {
-        heading: "CHARACTER",
+        heading: "Character",
         filter: Some("Filter characters"),
         multi_select: false,
         rows: roles.characters.iter().map(row).collect(),

@@ -395,10 +395,10 @@ async fn every_chip_menu_opens_inside_the_window_above_its_chip(cx: &mut TestApp
         for (chip, heading) in [
             (
                 adamantine_gui::chat_view::CHOOSE_CHARACTER_SELECTOR,
-                "CHARACTER",
+                "Character",
             ),
-            (SAMPLING_CHIP_SELECTOR, "SAMPLING PRESET"),
-            (WORLD_BOOKS_CHIP_SELECTOR, "WORLD BOOKS IN THIS SESSION"),
+            (SAMPLING_CHIP_SELECTOR, "Sampling preset"),
+            (WORLD_BOOKS_CHIP_SELECTOR, "World books in this session"),
         ] {
             let trigger = rendered(&mut visual, chip).expect("the chip renders");
             click(&mut visual, chip);
@@ -430,7 +430,7 @@ async fn every_chip_menu_opens_inside_the_window_above_its_chip(cx: &mut TestApp
                     "{chip} in {window:?}: {part:?} leaves {menu:?}"
                 );
             }
-            if window.width == px(1200.) && heading != "CHARACTER" {
+            if window.width == px(1200.) && heading != "Character" {
                 // The heading ends one border and one padding inside the menu.
                 // Layout snaps the popover to whole pixels and not the chip under it.
                 let gap = trigger.right() - heading_bounds.right() - px(5.);

@@ -7,6 +7,7 @@ use adamantine_storage::ObjectKind;
 use serde::Deserialize;
 
 use super::{FileContent, ImportError, ImportKind, ImportObject};
+use crate::sampling_parameters::summary;
 use crate::sampling_presets::SamplingDocument;
 
 pub(super) const EXTENSIONS: &[&str] = &["json"];
@@ -64,10 +65,6 @@ pub(super) fn parse(file: &FileContent<'_>) -> Result<ImportObject, ImportError>
     }))
 }
 
-/// "temperature T, top-p P".
 pub(super) fn preview(preset: &SamplingDocument) -> String {
-    format!(
-        "temperature {}, top-p {}",
-        preset.params.temperature, preset.params.top_p
-    )
+    summary(&preset.params)
 }

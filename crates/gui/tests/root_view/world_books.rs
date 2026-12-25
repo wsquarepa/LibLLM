@@ -2088,7 +2088,7 @@ fn option(book: Uuid) -> &'static str {
     leak(world_book_option_selector(book))
 }
 
-fn chip_count(view: &Entity<AppView>, visual: &VisualTestContext) -> String {
+fn chip_description(view: &Entity<AppView>, visual: &VisualTestContext) -> String {
     chip_label(view, visual, ChipKind::WorldBooks)
 }
 
@@ -2108,12 +2108,12 @@ async fn toggling_a_book_in_the_chip_changes_the_next_request_and_the_count(
     let (startup, books) = world_books_startup();
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
     click_row(&mut visual, &books.without);
-    assert_eq!(chip_count(&view, &visual), "0");
+    assert_eq!(chip_description(&view, &visual), "0 in this session");
     send_message(&view, &mut visual, "first");
 
     open_world_books_menu(&mut visual);
     click(&mut visual, option(books.alpha));
-    assert_eq!(chip_count(&view, &visual), "1");
+    assert_eq!(chip_description(&view, &visual), "1 in this session");
     assert_eq!(attached_books(&books.without), [books.alpha]);
     assert_eq!(
         open_menu(&view, &visual),
@@ -2122,7 +2122,7 @@ async fn toggling_a_book_in_the_chip_changes_the_next_request_and_the_count(
     );
     click(&mut visual, option(books.beta));
     click(&mut visual, option(books.alpha));
-    assert_eq!(chip_count(&view, &visual), "1");
+    assert_eq!(chip_description(&view, &visual), "1 in this session");
     assert_eq!(attached_books(&books.without), [books.beta]);
     press(&mut visual, "escape");
     assert!(chip_focused(&view, &mut visual, ChipKind::WorldBooks));
@@ -2182,7 +2182,11 @@ async fn a_global_book_is_checked_disabled_captioned_and_still_offers_edit(
     attach_to_every_chat(&[books.alpha]);
     let (view, mut visual) = open_visual_app_with(cx, startup);
     click_row(&mut visual, &books.without);
-    assert_eq!(chip_count(&view, &visual), "1", "the global book applies");
+    assert_eq!(
+        chip_description(&view, &visual),
+        "1 in this session",
+        "the global book applies"
+    );
 
     open_world_books_menu(&mut visual);
 
@@ -2204,7 +2208,7 @@ async fn a_global_book_is_checked_disabled_captioned_and_still_offers_edit(
 
     click(&mut visual, option(books.alpha));
     assert_eq!(attached_books(&books.without), Vec::<Uuid>::new());
-    assert_eq!(chip_count(&view, &visual), "1");
+    assert_eq!(chip_description(&view, &visual), "1 in this session");
     assert_eq!(open_menu(&view, &visual), Some(ChipKind::WorldBooks));
 
     click(&mut visual, leak(world_book_edit_selector(books.alpha)));
@@ -2237,16 +2241,20 @@ async fn a_chat_that_also_attaches_a_global_book_counts_it_once_and_keeps_its_ow
     let (view, mut visual) = open_visual_app_with(cx, startup);
     click_row(&mut visual, &books.with_alpha);
 
-    assert_eq!(chip_count(&view, &visual), "1", "counted once");
+    assert_eq!(
+        chip_description(&view, &visual),
+        "1 in this session",
+        "counted once"
+    );
     open_world_books_menu(&mut visual);
     click(&mut visual, option(books.beta));
-    assert_eq!(chip_count(&view, &visual), "2");
+    assert_eq!(chip_description(&view, &visual), "2 in this session");
     press(&mut visual, "escape");
 
     attach_to_every_chat(&[]);
     click_row(&mut visual, &books.without);
     click_row(&mut visual, &books.with_alpha);
-    assert_eq!(chip_count(&view, &visual), "2");
+    assert_eq!(chip_description(&view, &visual), "2 in this session");
     assert_eq!(attached_books(&books.with_alpha), [books.alpha, books.beta]);
 }
 
@@ -2329,7 +2337,7 @@ async fn a_new_book_from_the_chip_is_attached_when_saved_and_nothing_is_attached
         .expect("the new book is stored")
         .id;
     assert_eq!(attached_books(&books.without), [harbour]);
-    assert_eq!(chip_count(&view, &visual), "1");
+    assert_eq!(chip_description(&view, &visual), "1 in this session");
     assert_eq!(
         stored_database().list_worldbooks().expect("listed").len(),
         4
@@ -2389,7 +2397,7 @@ async fn the_menu_filters_and_enter_picks_as_space_does_unless_the_filter_needs_
     press(&mut visual, "down");
     press(&mut visual, "space");
     assert_eq!(attached_books(&books.without), [books.alpha]);
-    assert_eq!(chip_count(&view, &visual), "1");
+    assert_eq!(chip_description(&view, &visual), "1 in this session");
 
     type_into_focus(&mut visual, "coa");
     assert!(rendered(&mut visual, option(books.alpha)).is_none());
@@ -2406,7 +2414,7 @@ async fn the_menu_filters_and_enter_picks_as_space_does_unless_the_filter_needs_
         [books.alpha, books.coastline]
     );
     assert!(rendered(&mut visual, option(books.coastline)).is_some());
-    assert_eq!(chip_count(&view, &visual), "2");
+    assert_eq!(chip_description(&view, &visual), "2 in this session");
     press(&mut visual, "space");
     assert_eq!(
         attached_books(&books.without),
@@ -2484,7 +2492,7 @@ async fn while_another_sessions_books_load_the_chip_says_so(cx: &mut TestAppCont
 
     click_row(&mut visual, &books.with_alpha);
 
-    assert_eq!(chip_count(&view, &visual), "1");
+    assert_eq!(chip_description(&view, &visual), "1 in this session");
     let labels = labels.borrow();
     assert!(
         labels.contains(&(true, "The World books are loading".to_owned())),
@@ -2493,7 +2501,7 @@ async fn while_another_sessions_books_load_the_chip_says_so(cx: &mut TestAppCont
     assert!(
         labels
             .iter()
-            .all(|(loading, label)| *loading || label == "1"),
+            .all(|(loading, label)| *loading || label == "1 in this session"),
         "{labels:?}"
     );
     assert_eq!(open_menu(&view, &visual), None);
@@ -2619,7 +2627,7 @@ async fn after_a_send_the_chip_counts_and_lists_the_entries_of_the_request_sent(
     cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, _) = open_atlas_chat(cx, &server, Config::default(), &[]);
-    assert_eq!(chip_count(&view, &visual), "1");
+    assert_eq!(chip_description(&view, &visual), "1 in this session");
 
     send_message(&view, &mut visual, "Past the lighthouse to the harbour");
 
@@ -2627,9 +2635,12 @@ async fn after_a_send_the_chip_counts_and_lists_the_entries_of_the_request_sent(
     assert!(prompts[0].contains("HARBOUR-LORE"), "{}", prompts[0]);
     assert!(prompts[0].contains("LIGHTHOUSE-LORE"), "{}", prompts[0]);
     assert!(!prompts[0].contains("KEYLESS-LORE"), "{}", prompts[0]);
-    assert_eq!(chip_count(&view, &visual), "1 \u{b7} 2 active");
+    assert_eq!(
+        chip_description(&view, &visual),
+        "1 in this session, 2 entries active in the last turn"
+    );
     open_world_books_menu(&mut visual);
-    assert!(rendered(&mut visual, "ACTIVE IN LAST TURN (2)").is_some());
+    assert!(rendered(&mut visual, "Active in last turn (2)").is_some());
     assert_eq!(
         active_entries(&view, &visual),
         ["Harbour, Atlas", "lighthouse, Atlas"]
@@ -2666,7 +2677,10 @@ async fn an_entry_whose_key_fitting_left_out_of_the_request_is_not_listed(cx: &m
     assert!(prompts[0].contains("Indeed."), "{}", prompts[0]);
     assert!(prompts[0].contains("HARBOUR-LORE"), "{}", prompts[0]);
     assert!(!prompts[0].contains("LIGHTHOUSE-LORE"), "{}", prompts[0]);
-    assert_eq!(chip_count(&view, &visual), "1 \u{b7} 1 active");
+    assert_eq!(
+        chip_description(&view, &visual),
+        "1 in this session, 1 entry active in the last turn"
+    );
     open_world_books_menu(&mut visual);
     assert_eq!(active_entries(&view, &visual), ["Harbour, Atlas"]);
 }
@@ -2679,17 +2693,23 @@ async fn a_later_send_that_activates_nothing_removes_the_active_entries(cx: &mut
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, atlas) = open_atlas_chat(cx, &server, Config::default(), &[]);
     send_message(&view, &mut visual, "To the harbour");
-    assert_eq!(chip_count(&view, &visual), "1 \u{b7} 1 active");
+    assert_eq!(
+        chip_description(&view, &visual),
+        "1 in this session, 1 entry active in the last turn"
+    );
     open_world_books_menu(&mut visual);
     click(&mut visual, option(atlas));
     press(&mut visual, "escape");
-    assert_eq!(chip_count(&view, &visual), "0 \u{b7} 1 active");
+    assert_eq!(
+        chip_description(&view, &visual),
+        "0 in this session, 1 entry active in the last turn"
+    );
 
     send_message(&view, &mut visual, "Hello");
 
     let prompts = completion_prompts(&runtime, &server);
     assert!(!prompts[1].contains("HARBOUR-LORE"), "{}", prompts[1]);
-    assert_eq!(chip_count(&view, &visual), "0");
+    assert_eq!(chip_description(&view, &visual), "0 in this session");
     open_world_books_menu(&mut visual);
     assert!(rendered(&mut visual, ACTIVE_ENTRIES_SELECTOR).is_none());
     assert!(active_entries(&view, &visual).is_empty());
@@ -2705,7 +2725,13 @@ async fn open_on_an_active_entry_opens_the_editor_at_that_entry(cx: &mut TestApp
     send_message(&view, &mut visual, "Watch the lighthouse");
 
     open_world_books_menu(&mut visual);
-    open_active_entry(&mut visual, 0);
+    let section = bounds_of(&mut visual, ACTIVE_ENTRIES_SELECTOR);
+    let arrow = bounds_of(&mut visual, leak(active_entry_open_selector(0)));
+    visual.simulate_click(
+        point(section.center().x, arrow.center().y),
+        Modifiers::none(),
+    );
+    settle_stored_work(&mut visual);
 
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),
@@ -2755,19 +2781,22 @@ async fn each_chat_shows_its_own_last_active_entries_and_none_before_any(cx: &mu
     let (view, mut visual, books, _) = open_atlas_chat(cx, &server, Config::default(), &[]);
     let atlas_chat = view.read_with(&visual, |view, _| view.open_session_id().map(str::to_owned));
     assert_eq!(
-        chip_count(&view, &visual),
-        "1",
+        chip_description(&view, &visual),
+        "1 in this session",
         "nothing is active before a send"
     );
     send_message(&view, &mut visual, "To the harbour");
-    assert_eq!(chip_count(&view, &visual), "1 \u{b7} 1 active");
+    assert_eq!(
+        chip_description(&view, &visual),
+        "1 in this session, 1 entry active in the last turn"
+    );
 
     click_row(&mut visual, &books.without);
-    assert_eq!(chip_count(&view, &visual), "0");
+    assert_eq!(chip_description(&view, &visual), "0 in this session");
     send_message(&view, &mut visual, "To the harbour");
     assert_eq!(
-        chip_count(&view, &visual),
-        "0",
+        chip_description(&view, &visual),
+        "0 in this session",
         "nothing applies, so nothing is active"
     );
     open_world_books_menu(&mut visual);
@@ -2777,10 +2806,16 @@ async fn each_chat_shows_its_own_last_active_entries_and_none_before_any(cx: &mu
 
     click_row(&mut visual, &books.with_alpha);
     send_message(&view, &mut visual, "Hello");
-    assert_eq!(chip_count(&view, &visual), "1 \u{b7} 2 active");
+    assert_eq!(
+        chip_description(&view, &visual),
+        "1 in this session, 2 entries active in the last turn"
+    );
 
     click_row(&mut visual, atlas_chat.as_deref().expect("a chat is open"));
-    assert_eq!(chip_count(&view, &visual), "1 \u{b7} 1 active");
+    assert_eq!(
+        chip_description(&view, &visual),
+        "1 in this session, 1 entry active in the last turn"
+    );
     open_world_books_menu(&mut visual);
     assert!(rendered(&mut visual, ACTIVE_ENTRIES_SELECTOR).is_some());
     assert_eq!(active_entries(&view, &visual), ["Harbour, Atlas"]);

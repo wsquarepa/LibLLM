@@ -12,7 +12,7 @@ use adamantine_gui::app_view::{
     REMEMBERED_DEVICE_SETTINGS_SELECTOR,
 };
 use adamantine_gui::composer_chips::{
-    PROMPT_CHIP_SELECTOR, PROMPT_EDIT_SELECTOR, WORLD_BOOK_NEW_SELECTOR, WORLD_BOOKS_CHIP_SELECTOR,
+    PROMPT_CHIP_SELECTOR, WORLD_BOOK_NEW_SELECTOR, WORLD_BOOKS_CHIP_SELECTOR, prompt_edit_selector,
 };
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, UNSAVED_DISCARD_SELECTOR};
 use adamantine_gui::keyboard::{NEW_ITEM_KEYS, PANE_FOCUS_KEYS, SAVE_DRAFT_KEYS};
@@ -227,7 +227,7 @@ async fn settings_opened_while_the_library_reads_is_the_only_one_to_open(cx: &mu
     write_note(&mut visual, "Speak up.");
     let held = hold_write_lock();
 
-    click_unsettled(&mut visual, PROMPT_EDIT_SELECTOR);
+    click_unsettled(&mut visual, leak(prompt_edit_selector(muse)));
     press_unsettled(&mut visual, OPEN_SETTINGS_KEYS);
     store_what_waits(held, &mut visual);
 

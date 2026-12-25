@@ -2,19 +2,21 @@
 //! the card's own note shown beside them. Nothing is a draft: the text is stored when its
 //! field loses focus or the menu closes, and the depth when it changes.
 
-use adamantine_app::session_prompt::{CardNote, InvalidNoteDepth, parse_note_depth};
+use adamantine_app::session_prompt::{
+    CardNote, InvalidNoteDepth, MAX_NOTE_DEPTH, parse_note_depth,
+};
 use adamantine_core::author_note::AuthorNote;
 use adamantine_core::character::CharacterId;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Pixels, Styled as _, Subscription, WeakEntity, Window, div, px,
+    ParentElement as _, Pixels, Role, StatefulInteractiveElement as _, Styled as _, Subscription,
+    WeakEntity, Window, div, px,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 
 use super::menu::{SECTION_PADDING, muted_line};
 use super::{ChipEvent, ComposerChips, PendingNote};
-use crate::feedback_line::{Tone, feedback_line};
 use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 use crate::theme::type_scale::SECONDARY_SIZE;
 
@@ -22,7 +24,7 @@ use crate::theme::type_scale::SECONDARY_SIZE;
 pub const PROMPT_NOTE_SELECTOR: &str = "prompt-note";
 pub const PROMPT_NOTE_EXPAND_SELECTOR: &str = "prompt-note-expand";
 pub const PROMPT_DEPTH_SELECTOR: &str = "prompt-note-depth";
-/// Names the inline error under a depth outside the range.
+/// Names the inline error beside a depth outside the range.
 pub const PROMPT_DEPTH_ERROR_SELECTOR: &str = "prompt-note-depth-error";
 /// Names the card's own note, shown read-only.
 pub const PROMPT_CARD_NOTE_SELECTOR: &str = "prompt-card-note";
@@ -45,13 +47,13 @@ pub(super) fn placement(note: &AuthorNote) -> String {
     }
 }
 
-/// The text on the Prompt chip: the prompt's name, followed by where the note lands when the
+/// The Prompt chip's tooltip names the prompt and says where the note lands when the
 /// session has one.
 pub(super) fn chip_label(prompt_name: &str, note: &AuthorNote) -> String {
     if note.is_blank() {
         prompt_name.to_owned()
     } else {
-        format!("{prompt_name} \u{b7} note at {}", placement(note))
+        format!("{prompt_name}, note at {}", placement(note))
     }
 }
 
@@ -209,12 +211,6 @@ impl ComposerChips {
         let editor = self.menu.as_ref()?.note.as_ref()?;
         Some(editor.text.read(cx).value(cx))
     }
-
-    /// The text the open menu's depth field holds.
-    pub fn note_depth_text(&self, cx: &App) -> Option<String> {
-        let editor = self.menu.as_ref()?.note.as_ref()?;
-        Some(editor.depth.read(cx).value().to_string())
-    }
 }
 
 /// The note section of the open menu as it is drawn.
@@ -260,13 +256,16 @@ impl NoteSection {
                     .flex_1()
                     .min_w_0()
                     .child(match self.depth_error.as_ref() {
-                        Some(error) => feedback_line(
-                            PROMPT_DEPTH_ERROR_SELECTOR,
-                            "Insert at depth",
-                            error.to_string(),
-                            Tone::Failed,
-                        )
-                        .into_any_element(),
+                        Some(error) => div()
+                            .id(PROMPT_DEPTH_ERROR_SELECTOR)
+                            .debug_selector(|| PROMPT_DEPTH_ERROR_SELECTOR.to_owned())
+                            .role(Role::Alert)
+                            .aria_label(error.to_string())
+                            .child(
+                                muted_line(format!("0 to {MAX_NOTE_DEPTH}").into(), cx)
+                                    .text_color(cx.theme().danger),
+                            )
+                            .into_any_element(),
                         None => muted_line(DEPTH_HINT.into(), cx).into_any_element(),
                     }),
             );
@@ -307,7 +306,7 @@ fn card_note(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let heading = format!("Character's note \u{b7} {}", placement(note));
+    let heading = format!("Character's note at {}", placement(note));
     let heading_selector = heading.clone();
     let text_selector = note.text.clone();
     v_flex()
@@ -327,14 +326,7 @@ fn card_note(
                 .child(note.text.clone()),
         )
         .children(edited.map(|id| {
-            super::prompt::action(
-                PROMPT_CARD_NOTE_EDIT_CHARACTER_SELECTOR,
-                "Edit character\u{2026}",
-                None,
-                ChipEvent::EditStoredCharacter(id.clone()),
-                chips,
-                cx,
-            )
+            super::prompt::edit_character(PROMPT_CARD_NOTE_EDIT_CHARACTER_SELECTOR, id, chips)
         }))
         .into_any_element()
 }
@@ -365,11 +357,11 @@ mod tests {
         assert_eq!(chip_label("Roleplay", &note(" \n", 0)), "Roleplay");
         assert_eq!(
             chip_label("Roleplay", &note("Be brief.", 4)),
-            "Roleplay \u{b7} note at depth 4"
+            "Roleplay, note at depth 4"
         );
         assert_eq!(
             chip_label("Muse", &note("Be brief.", 0)),
-            "Muse \u{b7} note at top"
+            "Muse, note at top"
         );
     }
 }

@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use adamantine_app::preset_store::{self, Origin, PresetEntry};
+use adamantine_app::sampling_parameters::summary as sampling_summary;
 use adamantine_app::system_prompts::PromptEntry;
 use adamantine_app::worldbooks::WorldBookSummary;
 use adamantine_core::macros::{self, Macro, MacroError};
@@ -20,7 +21,6 @@ use super::request::{AnyPreset, ExportRequest, ItemId, LibraryRequest, RowItem};
 use super::system_prompt_editor::SystemPromptEditorStart;
 use super::theme_list::{ListedTheme, ThemeRequest, file_name, theme_selector};
 use super::{Kind, Library, LibraryEvent, object_selector};
-use crate::composer_chips::sampling_summary;
 
 pub(super) const ROW_HEIGHT: Pixels = px(52.);
 const SYSTEM_PROMPT_ROW_HEIGHT: Pixels = px(36.);

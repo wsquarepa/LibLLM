@@ -1130,7 +1130,7 @@ async fn a_long_sampling_menu_scrolls_inside_and_keeps_new_preset_in_the_smalles
 
     click(&mut visual, SAMPLING_CHIP_SELECTOR);
 
-    let heading = rendered(&mut visual, "SAMPLING PRESET").expect("the heading renders");
+    let heading = rendered(&mut visual, "Sampling preset").expect("the heading renders");
     let footer = rendered(&mut visual, SAMPLING_NEW_SELECTOR).expect("the footer renders");
     assert!(heading.top() >= px(0.), "{heading:?}");
     assert!(footer.bottom() <= px(MIN_WINDOW_HEIGHT), "{footer:?}");

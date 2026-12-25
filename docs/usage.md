@@ -90,7 +90,7 @@ The line under the composer says what Enter does now, such as send, save an open
 
 A message that is not sent belongs to its session. It waits there, with its files, while you look at another one. It is not stored, so closing the window over one is refused once and says which session it is in. When a restored or replaced database no longer has the open session, its message stays in the composer, and the messages of other sessions that are gone are shown in a notification.
 
-The three chips beside Send open World books, Sampling preset and Prompt, in that order. World books show how many apply and, after a dot, how many entries were active in the last turn. A chip's tooltip has its whole text. In a narrow window every chip shows only its icon.
+The three chips beside Send open World books, Sampling preset and Prompt, in that order. The World books chip shows how many books apply to the session. Its tooltip also reports how many entries were active in the last turn when there were any. In a narrow window every chip shows only its icon.
 
 ### Commands
 
@@ -137,7 +137,7 @@ The editor has a slider and a number box for each parameter, and **Reset to defa
 
 ### System prompts
 
-Every session links one system prompt: the built-in Roleplay when it has a character and the built-in Assistant otherwise. Choose another in the Prompt chip's menu; it applies from the next turn. **Edit** opens the linked prompt in the Library, and **Duplicate** and **New prompt…** open an unsaved draft, which Save creates and links.
+Every session links one system prompt: the built-in Roleplay when it has a character and the built-in Assistant otherwise. Choose another in the Prompt chip's menu to apply it from the next turn. Each row has an **Edit** button that opens that prompt in the Library and a **Duplicate** button that opens a draft copy. **New prompt…** opens a blank draft. Saving either draft creates a prompt and links it to the session.
 
 A character's own system prompt replaces the linked prompt, or wraps it where it contains `{{original}}`. The menu then says "Overridden by" or "Extended by" that character's card, and a group chat says each speaker's card may override the prompt.
 
@@ -151,7 +151,7 @@ A card can have a note of its own. With one character the menu shows it read-onl
 
 ### World books
 
-A World book adds its entries to the prompt when their keywords appear in recent messages. Attach one to a session in the World books chip's menu, or to every session with **Attach to every session** in the book's details in the Library.
+A World book adds its entries to the prompt when their keywords appear in recent messages. Attach one to a session in the World books chip's menu, or to every session with **Attach to every session** in the book's details in the Library. Select an entry in **Active in last turn** to open its World book editor at that entry.
 
 ### Macros
 

@@ -22,11 +22,11 @@ use adamantine_gui::chat_view::{
 use adamantine_gui::composer_chips::{
     CHECKED_CHOICE_SELECTOR, CHIP_MENU_SELECTOR, ChipEvent, ChipKind, PROMPT_CARD_LINE_SELECTOR,
     PROMPT_CARD_NOTE_EDIT_CHARACTER_SELECTOR, PROMPT_CARD_NOTE_SELECTOR, PROMPT_CHIP_SELECTOR,
-    PROMPT_DEPTH_ERROR_SELECTOR, PROMPT_DEPTH_SELECTOR, PROMPT_DUPLICATE_SELECTOR,
-    PROMPT_EACH_SPEAKER_NOTE, PROMPT_EDIT_CHARACTER_SELECTOR, PROMPT_EDIT_SELECTOR,
-    PROMPT_FOOTER_SELECTOR, PROMPT_NEW_SELECTOR, PROMPT_NOTE_EXPAND_SELECTOR,
+    PROMPT_DEPTH_ERROR_SELECTOR, PROMPT_DEPTH_SELECTOR, PROMPT_EACH_SPEAKER_NOTE,
+    PROMPT_EDIT_CHARACTER_SELECTOR, PROMPT_NEW_SELECTOR, PROMPT_NOTE_EXPAND_SELECTOR,
     PROMPT_NOTE_MARK_SELECTOR, PROMPT_NOTE_SELECTOR, SAMPLING_CHIP_SELECTOR,
-    WORLD_BOOKS_CHIP_SELECTOR, prompt_option_selector, sampling_option_selector,
+    WORLD_BOOKS_CHIP_SELECTOR, prompt_duplicate_selector, prompt_edit_selector,
+    prompt_option_selector, sampling_option_selector,
 };
 use adamantine_gui::keyboard::{NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
@@ -889,8 +889,7 @@ async fn the_prompt_chip_names_the_linked_prompt_and_checks_it_in_its_menu(
     let assistant = rendered(&mut visual, leak(prompt_option(ASSISTANT_SYSTEM_PROMPT_ID)))
         .expect("the row renders");
     assert!(assistant.contains(&checked.center()));
-    assert!(rendered(&mut visual, PROMPT_FOOTER_SELECTOR).is_some());
-    assert!(rendered(&mut visual, "Changes apply from the next turn.").is_some());
+    assert!(rendered(&mut visual, "Changes apply from the next turn.").is_none());
     assert!(rendered(&mut visual, PROMPT_CARD_LINE_SELECTOR).is_none());
 
     click(&mut visual, leak(prompt_option(muse)));
@@ -984,18 +983,17 @@ async fn new_from_the_chip_links_the_saved_prompt_and_returns_to_the_chat(cx: &m
 }
 
 #[gpui::test]
-async fn duplicate_from_the_chip_links_a_copy_of_the_linked_prompt(cx: &mut TestAppContext) {
+async fn duplicate_from_the_chip_copies_the_row_without_picking_it_first(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, id, muse) = startup_with_prompts();
     let (view, mut visual) = open_visual_app_with(cx, startup);
     allow_library_reads(&visual);
-    pick(&mut visual, PROMPT_CHIP_SELECTOR, prompt_option(muse));
-
     click(&mut visual, PROMPT_CHIP_SELECTOR);
-    click(&mut visual, PROMPT_DUPLICATE_SELECTOR);
+    click(&mut visual, leak(prompt_duplicate_selector(muse)));
     wait_until(&mut visual, |visual| {
         rendered(visual, "system-prompt-editor").is_some()
     });
+    assert_eq!(linked_prompt(&id).id, ASSISTANT_SYSTEM_PROMPT_ID);
     keys(&mut visual, SAVE_DRAFT_KEYS);
     saved_and_back_in_the_chat(&view, &mut visual);
 
@@ -1026,15 +1024,13 @@ async fn cancelling_an_editor_opened_from_the_chip_links_nothing(cx: &mut TestAp
 }
 
 #[gpui::test]
-async fn edit_from_the_chip_opens_the_linked_prompt_and_keeps_the_link(cx: &mut TestAppContext) {
+async fn edit_from_the_chip_opens_an_unlinked_prompt_and_keeps_the_link(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (startup, id, muse) = startup_with_prompts();
     let (view, mut visual) = open_visual_app_with(cx, startup);
     allow_library_reads(&visual);
-    pick(&mut visual, PROMPT_CHIP_SELECTOR, prompt_option(muse));
-
     click(&mut visual, PROMPT_CHIP_SELECTOR);
-    click(&mut visual, PROMPT_EDIT_SELECTOR);
+    click(&mut visual, leak(prompt_edit_selector(muse)));
     wait_until(&mut visual, |visual| {
         rendered(visual, "system-prompt-editor").is_some()
     });
@@ -1051,8 +1047,9 @@ async fn edit_from_the_chip_opens_the_linked_prompt_and_keeps_the_link(cx: &mut 
     keys(&mut visual, SAVE_DRAFT_KEYS);
     saved_and_back_in_the_chat(&view, &mut visual);
 
-    assert_eq!(linked_prompt(&id).id, muse);
-    assert_eq!(chip_label(&view, &visual, ChipKind::Prompt), "Muse revised");
+    assert_eq!(stored_prompt_named("Muse revised").id, muse);
+    assert_eq!(linked_prompt(&id).id, ASSISTANT_SYSTEM_PROMPT_ID);
+    assert_eq!(chip_label(&view, &visual, ChipKind::Prompt), "Assistant");
 }
 
 #[gpui::test]
@@ -1265,7 +1262,7 @@ async fn the_note_is_stored_when_the_menu_closes_and_the_next_turn_carries_it(
         PROMPT_NOTE_SELECTOR,
         PROMPT_NOTE_EXPAND_SELECTOR,
         PROMPT_DEPTH_SELECTOR,
-        PROMPT_FOOTER_SELECTOR,
+        PROMPT_NEW_SELECTOR,
     ] {
         let part = rendered(&mut visual, selector).expect("the part renders");
         assert!(
@@ -1282,7 +1279,7 @@ async fn the_note_is_stored_when_the_menu_closes_and_the_next_turn_carries_it(
     assert_eq!(stored.depth, adamantine_core::author_note::DEFAULT_DEPTH);
     assert_eq!(
         chip_label(&view, &visual, ChipKind::Prompt),
-        "Roleplay \u{b7} note at depth 4"
+        "Roleplay, note at depth 4"
     );
     send_message(&view, &mut visual, "Hello");
     let prompts = completion_prompts(&runtime, &server);
@@ -1335,7 +1332,7 @@ async fn whitespace_only_text_clears_the_note_and_the_chip_names_only_the_prompt
     press(&mut visual, "escape");
     assert_eq!(
         chip_label(&view, &visual, ChipKind::Prompt),
-        "Assistant \u{b7} note at depth 4"
+        "Assistant, note at depth 4"
     );
     for width in [MIN_WINDOW_WIDTH, 1200.] {
         visual.simulate_resize(size(px(width), px(800.)));
@@ -1363,7 +1360,10 @@ async fn a_depth_outside_0_to_999_shows_an_error_and_is_not_stored(cx: &mut Test
     let (view, mut visual) = open_visual_app_with(cx, startup);
     click(&mut visual, PROMPT_CHIP_SELECTOR);
     assert!(rendered(&mut visual, PROMPT_DEPTH_ERROR_SELECTOR).is_none());
-    let below = bounds_of(&mut visual, PROMPT_FOOTER_SELECTOR);
+    let depth = bounds_of(&mut visual, PROMPT_DEPTH_SELECTOR);
+    let menu = bounds_of(&mut visual, CHIP_MENU_SELECTOR);
+    assert!(rendered(&mut visual, "0 = top").is_some());
+    visual.simulate_accessibility_activation();
 
     for invalid in ["1000", "-1", "2.5", "many", ""] {
         click(&mut visual, PROMPT_DEPTH_SELECTOR);
@@ -1377,9 +1377,25 @@ async fn a_depth_outside_0_to_999_shows_an_error_and_is_not_stored(cx: &mut Test
             rendered(&mut visual, PROMPT_DEPTH_ERROR_SELECTOR).is_some(),
             "{invalid:?}"
         );
+        assert!(rendered(&mut visual, "0 to 999").is_some(), "{invalid:?}");
+        assert!(rendered(&mut visual, "0 = top").is_none(), "{invalid:?}");
+        assert!(rendered(&mut visual, "prompt-note-depth-error-details").is_none());
+        let tree = visual
+            .update(|window, _| window.debug_a11y_tree_json())
+            .expect("the accessibility tree is built");
+        let tree: serde_json::Value = serde_json::from_str(&tree).expect("the tree is JSON");
+        assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
+            node["aria"]["role"] == "Alert"
+                && node["aria"]["label"] == "Enter a whole number from 0 to 999"
+        }));
         assert_eq!(
-            bounds_of(&mut visual, PROMPT_FOOTER_SELECTOR),
-            below,
+            bounds_of(&mut visual, PROMPT_DEPTH_SELECTOR),
+            depth,
+            "{invalid:?}"
+        );
+        assert_eq!(
+            bounds_of(&mut visual, CHIP_MENU_SELECTOR),
+            menu,
             "{invalid:?}"
         );
         assert_eq!(stored_note(&id).depth, 4, "{invalid:?}");
@@ -1426,13 +1442,7 @@ async fn a_one_character_session_shows_its_cards_note_read_only(cx: &mut TestApp
     click(&mut visual, PROMPT_CHIP_SELECTOR);
 
     assert!(rendered(&mut visual, PROMPT_CARD_NOTE_SELECTOR).is_some());
-    assert!(
-        rendered(
-            &mut visual,
-            leak("Character's note \u{b7} depth 3".to_owned())
-        )
-        .is_some()
-    );
+    assert!(rendered(&mut visual, "Character's note at depth 3").is_some());
     assert!(rendered(&mut visual, "Cora never lies.").is_some());
     assert!(rendered(&mut visual, PROMPT_EACH_SPEAKER_NOTE).is_none());
     assert!(rendered(&mut visual, PROMPT_EDIT_CHARACTER_SELECTOR).is_none());
@@ -1663,7 +1673,7 @@ async fn the_prompt_menu_of_a_short_window_opens_at_the_chosen_prompt_and_scroll
     db.set_session_system_prompt(&id, chosen)
         .expect("the session links the prompt");
     drop(db);
-    let (_view, mut visual) = open_visual_app_with(cx, startup);
+    let (view, mut visual) = open_visual_app_with(cx, startup);
     // The frame the app draws itself, with its shadow inside the window.
     let window = visual.update(|window, _| window.window_handle());
     visual.simulate_window_decorations_change(
@@ -1682,12 +1692,12 @@ async fn the_prompt_menu_of_a_short_window_opens_at_the_chosen_prompt_and_scroll
     assert!(shadow > px(0.) && menu.top() >= shadow, "{menu:?}");
     assert!(menu.bottom() <= chip.top(), "{menu:?} over {chip:?}");
     let row = bounds_of(&mut visual, leak(prompt_option(chosen)));
-    let edit = bounds_of(&mut visual, PROMPT_EDIT_SELECTOR);
+    let new = bounds_of(&mut visual, PROMPT_NEW_SELECTOR);
     assert!(
-        row.top() > menu.top() && row.bottom() <= menu.bottom().min(edit.top()),
-        "the chosen prompt at {row:?} is on show in {menu:?} above {edit:?}"
+        row.top() > menu.top() && row.bottom() <= menu.bottom().min(new.top()),
+        "the chosen prompt at {row:?} is on show in {menu:?} above {new:?}"
     );
-    let heading = bounds_of(&mut visual, "PROMPT");
+    let heading = bounds_of(&mut visual, "Prompt");
     for (key, prompt) in [("down", ASSISTANT_SYSTEM_PROMPT_ID), ("up", chosen)] {
         press(&mut visual, key);
         let row = bounds_of(&mut visual, leak(prompt_option(prompt)));
@@ -1701,8 +1711,13 @@ async fn the_prompt_menu_of_a_short_window_opens_at_the_chosen_prompt_and_scroll
         ..ScrollEvent::default()
     });
     visual.run_until_parked();
-    let end = bounds_of(&mut visual, PROMPT_FOOTER_SELECTOR);
-    assert!(end.bottom() <= menu.bottom(), "{end:?} in {menu:?}");
+    let new = bounds_of(&mut visual, PROMPT_NEW_SELECTOR);
+    let note = bounds_of(&mut visual, PROMPT_NOTE_SELECTOR);
+    let depth = bounds_of(&mut visual, PROMPT_DEPTH_SELECTOR);
+    assert!(new.bottom() <= note.top(), "{new:?} above {note:?}");
+    assert!(note.top() >= heading.bottom() && depth.bottom() <= menu.bottom());
+    click(&mut visual, PROMPT_NOTE_SELECTOR);
+    assert!(note_has_focus(&view, &mut visual));
 
     visual.simulate_accessibility_activation();
     draw_again(&mut visual);

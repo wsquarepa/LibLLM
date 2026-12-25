@@ -99,7 +99,7 @@ A world book attached to every session by the "Attach to every session" switch i
 _Avoid_: default world book
 
 **Active entry**:
-An entry that activated in the last turn prompt sent for a session. Shown in the World books chip; not stored.
+An entry that activated in the last turn prompt sent for a session. The World books menu lists active entries, and the chip's tooltip gives their count. Active entries are held in memory.
 
 **Author's note**:
 A short instruction injected as a system message at a fixed depth in the turn prompt, or above the history at depth 0. A session has its own, and a character card may carry one that is injected in addition.

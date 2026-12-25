@@ -1621,7 +1621,7 @@ fn each_preset_kind_previews_its_content_in_one_line() {
         (INSTRUCT_FIXTURE, "2 stop sequences"),
         (CONTEXT_FIXTURE, "story string, 3 variables"),
         (REASONING_FIXTURE, "<think>\u{2026}</think>"),
-        (SAMPLING_FIXTURE, "temperature 1.2, top-p 0.9"),
+        (SAMPLING_FIXTURE, "Temp 1.20, Min P 0.05, Top P 0.90"),
     ];
 
     for (json, preview) in previews {

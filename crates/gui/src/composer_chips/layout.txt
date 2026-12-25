@@ -9,13 +9,13 @@ Button "World books: The World books are loading" expanded=false
 Button "Sampling preset: No preset" expanded=false
 Button "Prompt: The system prompts are loading" expanded=false
 # ready
-world-books-chip | 966,732 64x28 | 375,332 39x28
+world-books-chip | 980,732 50x28 | 375,332 39x28
 world-books-chip-chevron-down | 1015,741 10x10 | 399,341 10x10
 sampling-chip | 1036,732 71x28 | 420,332 39x28
 sampling-chip-chevron-down | 1092,741 10x10 | 444,341 10x10
 prompt-chip | 1113,732 71x28 | 465,332 39x28
 prompt-chip-chevron-down | 1169,741 10x10 | 489,341 10x10
-Button "World books: 2 · 1 active" expanded=false
+Button "World books: 2 in this session, 1 entry active in the last turn" expanded=false
 Button "Sampling preset: Warm" expanded=false
 Button "Prompt: Muse" expanded=false
 # failed
@@ -26,12 +26,12 @@ sampling-chip-chevron-down | 1124,741 10x10 | 444,341 10x10
 prompt-chip | 1145,732 39x28 | 465,332 39x28
 prompt-chip-chevron-down | 1169,741 10x10 | 489,341 10x10
 composer-chips-error | 1013,761 166x18 | 333,361 166x18
-Button "World books: 0" expanded=false
+Button "World books: 0 in this session" expanded=false
 Button "Sampling preset: No preset" expanded=false
 Button "Prompt: No prompt" expanded=false
 # sampling
 chip-menu | 819,546 320x177 | 139,146 320x177
-SAMPLING PRESET | 824,551 310x27 | 144,151 310x27
+Sampling preset | 824,551 310x27 | 144,151 310x27
 chip-menu-checked-choice | 832,647 14x14 | 152,247 14x14
 sampling-option-#1 | 824,580 310x48 | 144,180 310x48
 sampling-edit-#1 | 1066,591 26x26 | 386,191 26x26
@@ -49,7 +49,7 @@ ListBoxOption "Warm"
 Button "New preset…"
 # scrolling sampling
 chip-menu | 819,346 320x377 | 139,8 320x315
-SAMPLING PRESET | 824,351 310x27 | 144,13 310x27
+Sampling preset | 824,351 310x27 | 144,13 310x27
 chip-menu-checked-choice | 832,447 14x14 | 152,109 14x14
 sampling-option-#1 | 824,380 310x48 | 144,42 310x48
 sampling-edit-#1 | 1066,391 26x26 | 386,53 26x26
@@ -85,7 +85,7 @@ ListBoxOption "G"
 Button "New preset…"
 # world books
 chip-menu | 706,396 320x327 | 94,8 320x315
-WORLD BOOKS IN THIS SESSION | 711,401 310x27 | 99,13 310x27
+World books in this session | 711,401 310x27 | 99,13 310x27
 chip-menu-checked-choice | 719,573 14x14 | 107,185 14x14
 world-book-option-#1 | 711,456 310x48 | 99,68 310x48
 world-book-edit-#1 | 987,467 26x26 | 375,79 26x26
@@ -96,7 +96,7 @@ world-book-every-session-#3 | 892,570 87x19.5 | 280,182 87x19.5
 world-book-edit-#3 | 987,567 26x26 | 375,179 26x26
 world-book-new | 711,609 310x35 | 99,209 310x35
 world-book-active-entries | 711,646 310x72 | 99,246 310x72
-ACTIVE IN LAST TURN (1) | 711,647 310x27 | 99,247 310x27
+Active in last turn (1) | 711,647 310x27 | 99,247 310x27
 world-book-active-open-0 | 987,683 26x26 | 375,283 26x26
 Button "Edit Alpha"
 ListBoxOption "Alpha" toggled="True"
@@ -108,29 +108,32 @@ Button "New World book…"
 Button "Open Harbour"
 ListItem "Harbour, Beta"
 # prompt
-chip-menu | 864,230 320x492.5 | 184,8 320x315
-PROMPT | 869,235 310x27 | 189,13 310x27
-chip-menu-checked-choice | 877,331 14x14 | 197,109 14x14
-prompt-option-#1 | 869,264 310x48 | 189,42 310x48
-prompt-option-#2 | 869,314 310x48 | 189,92 310x48
-prompt-edit | 877,371 68x24 | 197,149 68x24
-prompt-duplicate | 949,371 110x24 | 269,149 110x24
-prompt-new | 1063,371 127x24 | 383,149 127x24
-prompt-card-line | 869,401 310x39 | 189,179 310x39
-prompt-edit-character | 1028,408.5 143x24 | 348,186.5 143x24
-prompt-note | 877,487 294x78 | 197,265 294x78
-prompt-note-depth | 993,611 72x24 | 313,389 72x24
-prompt-card-note | 877,641 294x43 | 197,419 294x43
-prompt-footer | 869,690 310x27.5 | 189,468 310x27.5
+chip-menu | 864,254 320x469 | 184,8 320x315
+Prompt | 869,259 310x27 | 189,13 310x27
+chip-menu-checked-choice | 877,355 14x14 | 197,109 14x14
+prompt-option-#1 | 869,288 310x48 | 189,42 310x48
+prompt-edit-#1 | 1111,299 26x26 | 431,53 26x26
+prompt-duplicate-#1 | 1145,299 26x26 | 465,53 26x26
+prompt-option-#2 | 869,338 310x48 | 189,92 310x48
+prompt-edit-#2 | 1111,349 26x26 | 431,103 26x26
+prompt-duplicate-#2 | 1145,349 26x26 | 465,103 26x26
+prompt-new | 869,391 310x35 | 189,145 310x35
+prompt-card-line | 869,435 310x39 | 189,189 310x39
+prompt-edit-character | 1028,442.5 143x24 | 348,196.5 143x24
+prompt-note | 877,521 294x78 | 197,275 294x78
+prompt-note-depth | 993,645 72x24 | 313,399 72x24
+prompt-card-note | 877,675 294x43 | 197,429 294x43
+Button "Edit Assistant"
+Button "Duplicate Assistant"
 ListBoxOption "Assistant"
+Button "Edit Muse"
+Button "Duplicate Muse"
 ListBoxOption "Muse"
-Button "Edit"
-Button "Duplicate"
 Button "New prompt…"
 Button "Edit character…"
 Button "Expand"
 # no world books
 chip-menu | 706,644 320x79 | 94,244 320x79
-WORLD BOOKS IN THIS SESSION | 711,649 310x27 | 99,249 310x27
+World books in this session | 711,649 310x27 | 99,249 310x27
 world-book-new | 711,683 310x35 | 99,283 310x35
 Button "New World book…"

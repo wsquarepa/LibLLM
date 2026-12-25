@@ -3563,6 +3563,41 @@ async fn closing_over_a_setting_that_cannot_be_saved_asks_once_and_cancel_keeps_
 }
 
 #[gpui::test]
+async fn a_refused_setting_changed_after_discard_is_asked_about_again(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let shown = capture_feedback(cx);
+    let (_view, mut visual) = open_visual_app_with(cx, plaintext_startup());
+    open_settings_at(&mut visual, Section::Connection);
+    type_without_leaving(&mut visual, Field::ApiUrl.selector(), "localhost 8080");
+    click(&mut visual, section_selector(Section::DataSecurity));
+    let days = number_selector(NumberSetting::KeepAllDays);
+    type_without_leaving(&mut visual, days, "many");
+    let question = "The settings \"API URL\" and \"Keep all (days)\" are not saved. \
+                    Closing discards them.";
+    assert_eq!(
+        close_and_wait_for_the_question(&mut visual, &shown),
+        question
+    );
+
+    shown.borrow_mut().clear();
+    let held = HeldConfigWrite::new();
+    click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    type_unsettled(&mut visual, days, "lots");
+    assert!(held.release());
+    assert_eq!(wait_for_the_question(&mut visual, &shown), question);
+
+    click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
+    wait_until(&mut visual, |visual| {
+        visual.windows().is_empty() || rendered(visual, CONFIRM_ACCEPT_SELECTOR).is_some()
+    });
+    assert!(
+        visual.windows().is_empty(),
+        "the same values are not asked about again"
+    );
+}
+
+#[gpui::test]
 async fn the_settings_search_has_a_button_that_clears_it(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());

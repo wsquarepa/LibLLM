@@ -5,6 +5,7 @@ use std::ops::ControlFlow;
 #[cfg(target_os = "linux")]
 use std::sync::Arc;
 
+use adamantine_app::data_operation::DataOperation;
 use adamantine_app::settings::Environment;
 use adamantine_core::config::{Config, ThemeChoice};
 use adamantine_gui::app_view::{
@@ -430,6 +431,45 @@ async fn the_menus_quit_closes_a_window_that_is_not_active(cx: &mut TestAppConte
     cx.update(|cx| cx.dispatch_action(&Quit));
 
     wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+}
+
+/// On macOS a held Cmd+Q asks to quit again with each repeat of the key.
+#[gpui::test]
+async fn only_a_quit_without_the_platform_key_gives_up_the_closing_backup(cx: &mut TestAppContext) {
+    for key_released in [false, true] {
+        let _data_dir = isolated_data_dir();
+        let (window, view) = open_app_with(cx, Config::default(), plaintext_startup());
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        settle_stored_work(&mut visual);
+        cx.update(|cx| set_app_menu(cx, window));
+        let running = view
+            .read_with(&visual, |view, _| {
+                view.data_operations().begin(DataOperation::RebuildIndex)
+            })
+            .expect("nothing else runs");
+        visual.simulate_modifiers_change(Modifiers::command());
+
+        for _ in 0..2 {
+            cx.update(|cx| cx.dispatch_action(&Quit));
+            visual.run_until_parked();
+        }
+
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+        if key_released {
+            visual.simulate_modifiers_change(Modifiers::none());
+            cx.update(|cx| cx.dispatch_action(&Quit));
+            visual.run_until_parked();
+            assert!(
+                cx.update(|cx| cx.windows().is_empty()),
+                "Quit chosen with the pointer closes at once"
+            );
+        }
+        drop(running);
+        if !key_released {
+            wait_until(&mut visual, |_| cx.update(|cx| cx.windows().is_empty()));
+            assert_eq!(indexed_points_newest_first().len(), 1);
+        }
+    }
 }
 
 #[gpui::test]

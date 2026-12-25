@@ -183,15 +183,15 @@ pub fn answer_quit_signal(window: WindowHandle<Root>, cx: &mut App) -> ControlFl
     quit_through(window, cx, AppView::quit_from_signal)
 }
 
-/// Sets the app's menu, which only macOS shows, and answers its Quit by closing `window` as its
-/// close button does, so the unsaved-changes guard and the closing backup come first. A window
-/// that is gone quits the app outright. Call after [`init`], whose key bindings the menu shows.
+/// Sets the app's menu, which only macOS shows, and answers its Quit by closing `window` through the
+/// same steps as its close button, so the unsaved-changes guard and the closing backup come first. A
+/// window that is gone quits the app outright. Call after [`init`], whose key bindings the menu shows.
 pub fn set_app_menu(cx: &mut App, window: WindowHandle<Root>) {
     cx.on_action(move |_: &Quit, cx| {
         // The focused window dispatches the action from within its own update, and a window
         // cannot be updated again until that ends.
         cx.defer(move |cx| {
-            let _ = quit_through(window, cx, AppView::close_window);
+            let _ = quit_through(window, cx, AppView::quit_from_menu);
         });
     });
     cx.set_menus([

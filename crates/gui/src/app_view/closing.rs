@@ -85,7 +85,8 @@ impl AppView {
     /// unlocked, the first request takes the end-of-session backup instead and closes when it is
     /// written. A backup that fails keeps the window open with a report, which offers to close
     /// without one. A further request while the backup is still being written closes at once, so a
-    /// slow backup never holds the app open, unless it finds something to ask about.
+    /// slow backup never holds the app open, unless it finds something to ask about. Cmd+Q, held or
+    /// pressed again, is no such further request ([`Self::quit_from_menu`]).
     ///
     /// The close backup is a backup data operation: while another data operation runs it waits
     /// for that one to end, with the window open. No other operation can begin while it waits, so
@@ -149,10 +150,7 @@ impl AppView {
             }
             close_dialog(question, window, cx);
         }
-        let ends_with_save = interactive
-            && self
-                .library()
-                .is_some_and(|library| library.read(cx).saves_to_close_window());
+        let ends_with_save = interactive && self.library_save_closes_window(cx);
         // A save that is to close the window is let go on, and only what was changed since it was
         // sent is asked about.
         let asks = interactive
@@ -510,6 +508,27 @@ impl AppView {
     /// Closes the window, which quits the app with it, once nothing holds the close back.
     pub(crate) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close(CloseRequest::Interactive, window, cx);
+    }
+
+    /// Closes the window for Quit of the app's menu, which only macOS shows, as its close button does.
+    /// Cmd+Q held down asks again with each repeat of the key, so with that key down a request that
+    /// follows another changes nothing.
+    pub(crate) fn quit_from_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let goes_on = match self.closing.progress {
+            CloseProgress::BackingUp | CloseProgress::FinishingWrites => true,
+            CloseProgress::NotStarted | CloseProgress::BackupAttempted => {
+                self.library_save_closes_window(cx)
+            }
+        };
+        if !(goes_on && window.modifiers().platform) {
+            self.close_window(window, cx);
+        }
+    }
+
+    /// Whether the window closes once a save of a Library draft that runs has ended.
+    fn library_save_closes_window(&self, cx: &App) -> bool {
+        self.library()
+            .is_some_and(|library| library.read(cx).saves_to_close_window())
     }
 
     /// Closes the window as the user asked of the Library, whose draft is now stored or discarded. A

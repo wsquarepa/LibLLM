@@ -8,7 +8,7 @@ use std::thread::JoinHandle;
 
 use adamantine_app::data_operation::{DataOperation, DataOperationGuard};
 use adamantine_core::preset::PresetKind;
-use adamantine_gui::app_view::{AppView, CLOSE_WITHOUT_BACKUP_SELECTOR, FeedbackText};
+use adamantine_gui::app_view::{AppView, CLOSE_WITHOUT_BACKUP_SELECTOR, FeedbackText, Quit};
 use adamantine_gui::chat_view::COMPOSER_SELECTOR;
 use adamantine_gui::confirm::{
     CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR, UNSAVED_CANCEL_SELECTOR,
@@ -17,8 +17,10 @@ use adamantine_gui::confirm::{
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::library::editor::EDITOR_NAME_SELECTOR;
 use adamantine_gui::settings_modal::{Section, preset_edit_selector};
-use adamantine_gui::startup::answer_quit_signal;
-use gpui::{Entity, Keystroke, Modifiers, TestAppContext, VisualTestContext, point, px};
+use adamantine_gui::startup::{answer_quit_signal, set_app_menu};
+use gpui::{
+    Entity, Keystroke, Modifiers, TestAppContext, VisualTestContext, WindowHandle, point, px,
+};
 use gpui_component::Root;
 use uuid::Uuid;
 
@@ -549,6 +551,36 @@ async fn a_close_after_the_rest_is_discarded_does_not_wait_for_the_save(cx: &mut
     store_what_waits(held, &mut app.visual);
 }
 
+#[gpui::test]
+async fn a_held_quit_shortcut_waits_for_a_save_that_closes_the_window(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let mut app = open_app(cx, Ends::Save);
+    let window = app_window(&app);
+    cx.update(|cx| set_app_menu(cx, window));
+    app.open_editor();
+    app.name_draft(SENT);
+    let held = hold_write_lock();
+    press_unsettled(&mut app.visual, SAVE_DRAFT_KEYS);
+    app.visual.simulate_modifiers_change(Modifiers::command());
+
+    for _ in 0..3 {
+        cx.update(|cx| cx.dispatch_action(&Quit));
+        app.visual.run_until_parked();
+    }
+
+    assert_eq!(app.visual.windows().len(), 1);
+    store_what_waits(held, &mut app.visual);
+    wait_until(&mut app.visual, |visual| visual.windows().is_empty());
+    assert_eq!(indexed_points_newest_first().len(), 1);
+}
+
+fn app_window(app: &App) -> WindowHandle<Root> {
+    app.visual.windows()[0]
+        .downcast()
+        .expect("the window shows the app")
+}
+
 /// The save asks for the close again when it ends, which must not count as the user's second
 /// request, on which the backup is given up.
 #[gpui::test]
@@ -572,9 +604,7 @@ async fn a_quit_signal_over_a_save_that_closes_the_window_still_takes_the_backup
         })
         .detach();
     });
-    let window = app.visual.windows()[0]
-        .downcast::<Root>()
-        .expect("the window shows the app");
+    let window = app_window(&app);
     let answered = cx.update(|cx| answer_quit_signal(window, cx));
     assert_eq!(answered, std::ops::ControlFlow::Continue(()));
     store_what_waits(held, &mut app.visual);

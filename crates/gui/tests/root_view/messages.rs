@@ -808,6 +808,41 @@ async fn each_speaker_of_a_group_chat_is_named_over_their_messages_and_an_unsign
 }
 
 #[gpui::test]
+async fn a_replys_buttons_stay_put_as_it_ends_and_those_that_wait_say_so(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Partial"])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
+    type_message(&mut visual, "Go");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, "Partial");
+    let buttons = [
+        retry_row_selector,
+        copy_selector,
+        edit_selector,
+        fork_selector,
+        raw_toggle_selector,
+    ]
+    .map(|selector| leak(selector(1)));
+    hover(&mut visual, DRAFT_SELECTOR);
+    let streaming = buttons.map(|button| bounds_of(&mut visual, button));
+
+    hover(&mut visual, leak(raw_toggle_selector(1)));
+    visual.executor().advance_clock(Duration::from_secs(1));
+    visual.run_until_parked();
+    assert!(rendered(&mut visual, "Wait for the reply, or press Esc to stop it.").is_some());
+
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
+    hover(&mut visual, leak(message_selector(1)));
+    assert_eq!(
+        buttons.map(|button| bounds_of(&mut visual, button)),
+        streaming
+    );
+}
+
+#[gpui::test]
 async fn the_streaming_row_is_headed_by_the_character(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Partial"])]);
@@ -938,14 +973,6 @@ async fn the_streaming_row_shows_its_action_on_hover_and_focus_and_keeps_the_foc
     assert_eq!(rows_showing_actions(&mut visual, 2), [1]);
     click(&mut visual, leak(copy_selector(1)));
     assert_eq!(clipboard_text(&mut visual).as_deref(), Some("Partial"));
-    for action in [
-        retry_row_selector(1),
-        edit_selector(1),
-        fork_selector(1),
-        raw_toggle_selector(1),
-    ] {
-        assert_eq!(rendered(&mut visual, leak(action)), None);
-    }
     hover(&mut visual, COMPOSER_SELECTOR);
 
     focus_message(&mut visual, 1);

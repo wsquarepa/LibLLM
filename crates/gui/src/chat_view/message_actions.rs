@@ -14,6 +14,7 @@ use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::{ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, h_flex};
 use gpui_kit_assets::IconName;
 
+use super::enter::Blocked;
 use super::message_row;
 use super::row_edit::Editing;
 use super::summary_row::summary_regenerate_selector;
@@ -100,11 +101,21 @@ impl MessageAction {
     }
 }
 
+/// Whether an action can run now. One that cannot says why, with nothing where neither waiting
+/// nor doing something would let it run, as at the first or last Branch, or where what holds it
+/// has no wording.
+pub(super) type Runs = Result<(), Option<Blocked>>;
+
+/// Holds an action back while there is `held`.
+fn unless(held: &Option<Blocked>) -> Runs {
+    held.clone().map_or(Ok(()), |blocked| Err(Some(blocked)))
+}
+
 /// An action as one row offers it at the moment.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Offered {
     pub(super) action: MessageAction,
-    pub(super) enabled: bool,
+    pub(super) runs: Runs,
 }
 
 /// What a row is, as far as its actions care.
@@ -115,75 +126,124 @@ enum RowKind<'a> {
     Streaming {
         has_text: bool,
     },
+    /// A reply that ended and could not be stored, with whether any of it arrived.
+    Unsaved {
+        has_text: bool,
+    },
 }
 
-/// The state of the chat and of one row that the row's actions depend on.
-#[derive(Clone, Copy, Debug, Default)]
+/// The state of the chat and of one row that the row's actions depend on. The default holds
+/// nothing back.
+#[derive(Clone, Debug)]
 struct ActionState {
-    /// No request runs.
-    idle: bool,
-    connected: bool,
-    /// What an edit would start from may still change: a request runs that may be refused, and
-    /// then puts its message back in the composer, a write moves the Branch path, or an edit is
-    /// being saved.
-    unsettled: bool,
-    /// Condensing could start now.
-    can_condense: bool,
+    /// Why no other Branch can be shown: a request runs.
+    busy: Option<Blocked>,
+    /// Why no reply can be asked for: there is no connection.
+    disconnected: Option<Blocked>,
+    /// Why no edit can start: what it would start from may still change, as a request runs that
+    /// may be refused, and then puts its message back in the composer, a write moves the Branch
+    /// path, or an edit is being saved.
+    unsettled: Option<Blocked>,
+    /// Whether condensing could start now.
+    condensable: Runs,
     /// The row is a Summary being regenerated.
     regenerating: bool,
     /// The row is open in the row editor.
     editing: bool,
 }
 
+impl Default for ActionState {
+    fn default() -> Self {
+        Self {
+            busy: None,
+            disconnected: None,
+            unsettled: None,
+            condensable: Ok(()),
+            regenerating: false,
+            editing: false,
+        }
+    }
+}
+
 /// The actions of a row, in the order shown, and whether each can run in `state`.
 fn offered_actions(row: RowKind<'_>, state: ActionState) -> Vec<Offered> {
-    let offer = |action, enabled| Offered { action, enabled };
+    let offer = |action, runs| Offered { action, runs };
+    let copy = |has_text: bool| offer(MessageAction::Copy, has_text.then_some(()).ok_or(None));
     let message = match row {
-        RowKind::Streaming { has_text } => return vec![offer(MessageAction::Copy, has_text)],
+        // The buttons the reply has once it is stored, so that none of them moves as it ends.
+        RowKind::Streaming { has_text } => {
+            let waits = |action| offer(action, Err(Some(Blocked::Replying)));
+            return vec![
+                waits(MessageAction::Retry),
+                copy(has_text),
+                waits(MessageAction::Edit),
+                waits(MessageAction::Fork),
+                waits(MessageAction::Raw),
+            ];
+        }
+        RowKind::Unsaved { has_text } => return vec![copy(has_text)],
         RowKind::Message(message) => message,
     };
     let stored = message.node_id.is_some();
-    let ActionState {
-        idle, connected, ..
-    } = state;
     let mut actions = Vec::new();
     // A "File" row stands for its file snapshots, which have no text of their own to copy or
     // edit; the branch can still be forked from it.
     if message.is_file_row() {
         if stored {
-            actions.push(offer(MessageAction::Fork, true));
+            actions.push(offer(MessageAction::Fork, Ok(())));
         }
         return actions;
     }
     if message.sibling_count > 1 {
+        let branch = |there: bool| {
+            there
+                .then_some(())
+                .ok_or(None)
+                .and_then(|()| unless(&state.busy))
+        };
         actions.push(offer(
             MessageAction::PreviousBranch,
-            idle && message.sibling_index > 0,
+            branch(message.sibling_index > 0),
         ));
         actions.push(offer(
             MessageAction::NextBranch,
-            idle && message.sibling_index + 1 < message.sibling_count,
+            branch(message.sibling_index + 1 < message.sibling_count),
         ));
     }
     if stored && message.role == Role::Assistant {
-        actions.push(offer(MessageAction::Retry, connected));
+        actions.push(offer(MessageAction::Retry, unless(&state.disconnected)));
     }
-    actions.push(offer(MessageAction::Copy, true));
+    actions.push(copy(true));
     if stored && message.role == Role::Summary {
+        let regenerated = if state.regenerating {
+            Err(None)
+        } else {
+            Ok(())
+        };
         actions.push(offer(
             MessageAction::Edit,
-            !state.unsettled && !state.regenerating,
+            unless(&state.unsettled).and(regenerated),
         ));
+        let edited = unless(&state.editing.then_some(Blocked::EditOpen));
         actions.push(offer(
             MessageAction::Regenerate,
-            connected && state.can_condense && !state.editing,
+            unless(&state.disconnected)
+                .and(state.condensable)
+                .and(edited),
         ));
     } else if stored {
         // The edit of a user message asks for a reply.
-        let editable = !state.unsettled && (connected || message.role != Role::User);
-        actions.push(offer(MessageAction::Edit, editable));
-        actions.push(offer(MessageAction::Fork, true));
-        actions.push(offer(MessageAction::Raw, true));
+        let asks = if message.role == Role::User {
+            unless(&state.disconnected)
+        } else {
+            Ok(())
+        };
+        actions.push(offer(
+            MessageAction::Edit,
+            unless(&state.unsettled).and(asks),
+        ));
+        actions.push(offer(MessageAction::Fork, Ok(())));
+        actions.push(offer(MessageAction::Raw, Ok(())));
     }
     actions
 }
@@ -209,26 +269,42 @@ impl ChatView {
     /// there are none for a row that is neither.
     pub(super) fn message_actions(&self, index: usize) -> Vec<Offered> {
         let node_id = self.message_node(index);
+        let replying = || self.is_generating().then_some(Blocked::Replying);
+        let saving_edit = self.open.editing.as_ref().is_some_and(Editing::is_saving);
+        let posting = self
+            .open
+            .turn
+            .running()
+            .is_some_and(|running| !running.posted);
         let state = ActionState {
-            idle: !self.is_generating(),
-            connected: self.connection.is_some(),
-            unsettled: self.is_moving_branch()
-                || self.open.editing.as_ref().is_some_and(Editing::is_saving)
-                || self
-                    .open
-                    .turn
-                    .running()
-                    .is_some_and(|running| !running.posted),
-            can_condense: self.can_condense(),
+            busy: replying(),
+            disconnected: self
+                .connection
+                .is_none()
+                .then(|| Blocked::NotConnected(self.unavailable.clone())),
+            unsettled: self
+                .is_moving_branch()
+                .then_some(Blocked::MovingBranch)
+                .or_else(|| saving_edit.then_some(Blocked::SavingEdit))
+                .or_else(|| posting.then_some(Blocked::Replying)),
+            condensable: self
+                .can_condense()
+                .then_some(())
+                .ok_or_else(|| self.saving().or_else(replying)),
             regenerating: node_id.is_some_and(|node_id| self.is_regenerating_summary(node_id)),
             editing: self.is_editing_row(index),
         };
         let row = match self.messages().get(index) {
             Some(message) => RowKind::Message(message),
             None => match self.shown_draft(index) {
-                Some(draft) => RowKind::Streaming {
-                    has_text: !draft.text.is_empty(),
-                },
+                Some(draft) => {
+                    let has_text = !draft.text.is_empty();
+                    if self.is_draft_unsaved() {
+                        RowKind::Unsaved { has_text }
+                    } else {
+                        RowKind::Streaming { has_text }
+                    }
+                }
                 None => return Vec::new(),
             },
         };
@@ -246,7 +322,7 @@ impl ChatView {
         let available = self
             .message_actions(index)
             .iter()
-            .any(|offered| offered.action == action && offered.enabled);
+            .any(|offered| offered.action == action && offered.runs.is_ok());
         if !available {
             return;
         }
@@ -376,7 +452,7 @@ impl ChatView {
     }
 
     fn action_button(&self, index: usize, offered: Offered, cx: &Context<Self>) -> AnyElement {
-        let Offered { action, enabled } = offered;
+        let Offered { action, runs } = offered;
         let copy_state = if action == MessageAction::Copy {
             self.message_copy_state(index)
         } else {
@@ -387,7 +463,7 @@ impl ChatView {
             .icon(action.icon(copy_state))
             .ghost()
             .xsmall()
-            .disabled(!enabled)
+            .disabled(runs.is_err())
             .accessibility_label(name.clone())
             .when(action == MessageAction::Raw, |button| {
                 button.selected(self.raw_state(index).is_some())
@@ -395,7 +471,11 @@ impl ChatView {
             .on_click(cx.listener(move |view, _, window, cx| {
                 view.run_message_action(index, action, window, cx);
             }));
-        tooltipped(action.selector(index), Some(name), button)
+        let tooltip = match runs {
+            Err(Some(blocked)) => blocked.reason(),
+            _ => name,
+        };
+        tooltipped(action.selector(index), Some(tooltip), button)
             .when(copy_state == CopyState::Confirming, |wrapper| {
                 wrapper.child(copied_status())
             })
@@ -412,7 +492,11 @@ impl ChatView {
     ) {
         let view = cx.weak_entity();
         let raw_shown = self.raw_state(index).is_some();
-        let actions = self.message_actions(index);
+        let mut actions = self.message_actions(index);
+        // The reply that is not stored yet is no message: its menu lists no entry that waits.
+        if index >= self.messages().len() {
+            actions.retain(|offered| offered.action == MessageAction::Copy);
+        }
         // The entries that copy the message's code follow its Copy.
         let code_at = actions
             .iter()
@@ -420,10 +504,10 @@ impl ChatView {
             .map_or(actions.len(), |copy| copy + 1);
         let mut items: Vec<PopupMenuItem> = actions
             .into_iter()
-            .map(|Offered { action, enabled }| {
+            .map(|Offered { action, runs }| {
                 let view = view.clone();
                 PopupMenuItem::new(action.name())
-                    .disabled(!enabled)
+                    .disabled(runs.is_err())
                     .checked(action == MessageAction::Raw && raw_shown)
                     .on_click(move |_, window, cx| {
                         // A chat view that is gone has no message left to act on.
@@ -562,13 +646,15 @@ mod tests {
     use adamantine_app::display::DisplaySettings;
     use adamantine_core::session::Role;
 
-    use super::{ActionState, ChatMessage, MessageAction, Offered, RowKind, offered_actions};
+    use super::{
+        ActionState, Blocked, ChatMessage, MessageAction, Offered, RowKind, Runs, offered_actions,
+    };
 
-    fn summary() -> ChatMessage {
+    fn stored(role: Role) -> ChatMessage {
         ChatMessage {
             node_id: Some(4),
             ..ChatMessage::pending(
-                Role::Summary,
+                role,
                 "Earlier, they met.",
                 &DisplaySettings::new(&[], None),
                 None,
@@ -576,39 +662,88 @@ mod tests {
         }
     }
 
-    fn enabled(offered: &[Offered], action: MessageAction) -> Option<bool> {
+    fn runs(offered: &[Offered], action: MessageAction) -> Option<Runs> {
         offered
             .iter()
             .find(|offered| offered.action == action)
-            .map(|offered| offered.enabled)
+            .map(|offered| offered.runs.clone())
     }
 
     #[test]
     fn a_summary_cannot_be_edited_while_regenerated_nor_regenerated_while_edited() {
-        let summary = summary();
-        let ready = ActionState {
-            idle: true,
-            connected: true,
-            can_condense: true,
-            ..ActionState::default()
-        };
+        let summary = stored(Role::Summary);
         let regenerating = offered_actions(
             RowKind::Message(&summary),
             ActionState {
                 regenerating: true,
-                ..ready
+                ..ActionState::default()
             },
         );
         let editing = offered_actions(
             RowKind::Message(&summary),
             ActionState {
                 editing: true,
-                ..ready
+                ..ActionState::default()
             },
         );
 
-        assert_eq!(enabled(&regenerating, MessageAction::Edit), Some(false));
-        assert_eq!(enabled(&editing, MessageAction::Regenerate), Some(false));
-        assert_eq!(enabled(&editing, MessageAction::Edit), Some(true));
+        assert_eq!(runs(&regenerating, MessageAction::Edit), Some(Err(None)));
+        assert_eq!(
+            runs(&editing, MessageAction::Regenerate),
+            Some(Err(Some(Blocked::EditOpen)))
+        );
+        assert_eq!(runs(&editing, MessageAction::Edit), Some(Ok(())));
+    }
+
+    #[test]
+    fn an_action_that_cannot_run_says_why_except_at_the_first_or_last_branch() {
+        let reply = ChatMessage {
+            sibling_index: 0,
+            sibling_count: 2,
+            ..stored(Role::Assistant)
+        };
+        let offered = offered_actions(
+            RowKind::Message(&reply),
+            ActionState {
+                busy: Some(Blocked::Replying),
+                disconnected: Some(Blocked::NotConnected(None)),
+                unsettled: Some(Blocked::MovingBranch),
+                ..ActionState::default()
+            },
+        );
+
+        for (action, expected) in [
+            (MessageAction::PreviousBranch, Err(None)),
+            (MessageAction::NextBranch, Err(Some(Blocked::Replying))),
+            (MessageAction::Retry, Err(Some(Blocked::NotConnected(None)))),
+            (MessageAction::Edit, Err(Some(Blocked::MovingBranch))),
+            (MessageAction::Fork, Ok(())),
+        ] {
+            assert_eq!(runs(&offered, action), Some(expected), "{action:?}");
+        }
+    }
+
+    #[test]
+    fn a_streaming_reply_offers_what_a_stored_one_does_with_only_copy_on() {
+        let offered = offered_actions(
+            RowKind::Streaming { has_text: true },
+            ActionState::default(),
+        );
+
+        let actions: Vec<_> = offered
+            .into_iter()
+            .map(|offered| (offered.action, offered.runs))
+            .collect();
+        let waits = || Err(Some(Blocked::Replying));
+        assert_eq!(
+            actions,
+            [
+                (MessageAction::Retry, waits()),
+                (MessageAction::Copy, Ok(())),
+                (MessageAction::Edit, waits()),
+                (MessageAction::Fork, waits()),
+                (MessageAction::Raw, waits()),
+            ]
+        );
     }
 }

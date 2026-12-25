@@ -5,10 +5,10 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use gpui::{
-    App, Context, CursorStyle, ElementId, Entity, EntityId, EventEmitter, FocusHandle, Render,
-    Role, ScrollHandle, SharedString, Window, div, prelude::*,
+    App, Context, CursorStyle, ElementId, Entity, EntityId, EventEmitter, FocusHandle, Pixels,
+    Render, Role, ScrollHandle, SharedString, Window, div, prelude::*, px, transparent_black,
 };
-use gpui_component::{Icon, Sizable as _, h_flex, v_flex};
+use gpui_component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit_assets::IconName;
 
 use crate::dialog_controls::{CONTROL_ICON_SIZE, CONTROL_SIZE};
@@ -50,6 +50,12 @@ pub fn handle_selector(position: usize) -> String {
     format!("ordered-list-handle-{position}")
 }
 
+/// Names what follows the pointer while the row announced as `label` is dragged, so headless
+/// tests can find it.
+pub fn drag_preview_selector(label: &str) -> String {
+    format!("ordered-list-drag-preview: {label}")
+}
+
 #[derive(Default)]
 pub(crate) struct OrderedList {
     /// In a cell, as drawing the list is what finds that the rows of a move are gone.
@@ -66,17 +72,65 @@ struct Moved {
 
 impl EventEmitter<RowMoved> for OrderedList {}
 
+/// The thickness of the line that shows where a dragged row lands.
+const DROP_LINE_WIDTH: Pixels = px(2.);
+/// The most a drag preview's label takes before it is cut.
+const PREVIEW_LABEL_WIDTH: Pixels = px(240.);
+
 struct DraggedRow {
     list: EntityId,
     row: ElementId,
+    /// The row's position when the drag began, which says whether a target is above or below it.
+    from: usize,
 }
 
-struct DragPreview;
+/// What follows the pointer during a drag: the grip and the label of the row it carries.
+struct DragPreview {
+    label: SharedString,
+}
 
 impl Render for DragPreview {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        grip()
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let selector = drag_preview_selector(&self.label);
+        h_flex()
+            .debug_selector(move || selector)
+            .pr_2()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().popover)
+            .text_color(cx.theme().popover_foreground)
+            .text_sm()
+            .child(grip())
+            .child(
+                div()
+                    .max_w(PREVIEW_LABEL_WIDTH)
+                    .truncate()
+                    .child(self.label.clone()),
+            )
     }
+}
+
+/// What covers `row` of the list `list` to take a drop on it. While a row of that list is over it,
+/// it draws a line where the drop takes that row: on its lower edge for a row from above and its
+/// upper edge for one from below, as the drop takes this row's position. It lies over the row, so
+/// it moves nothing.
+fn drop_cover(list: EntityId, row: ElementId, position: usize) -> gpui::Div {
+    div()
+        .absolute()
+        .inset_0()
+        .border_color(transparent_black())
+        .drag_over::<DraggedRow>(move |line, drag, _, cx| {
+            if drag.list != list || drag.row == row {
+                return line;
+            }
+            let line = line.border_color(cx.theme().drag_border);
+            if drag.from < position {
+                line.border_b(DROP_LINE_WIDTH)
+            } else {
+                line.border_t(DROP_LINE_WIDTH)
+            }
+        })
 }
 
 impl OrderedList {
@@ -117,59 +171,73 @@ impl OrderedList {
                 .debug_selector(|| row_selector(&label))
                 .track_focus(&focus)
                 .role(Role::ListItem)
-                .aria_label(label)
+                .aria_label(label.clone())
                 .aria_selected(selected)
                 .map(|row| theme::focus_ring(row, false, cx))
                 .focus_visible(|style| theme::focus_ring(style, true, cx));
-            let row = row.when(filtering == Filtering::ShowsAll, |row| {
-                let handle = grip()
-                    .id("drag-handle")
-                    .debug_selector(move || handle_selector(index))
-                    .role(Role::Image)
-                    .aria_label("Reorder row")
-                    .cursor(CursorStyle::OpenHand)
-                    .on_drag(
-                        DraggedRow {
-                            list: list_id,
-                            row: row_id,
-                        },
-                        |_, _, _, cx| cx.new(|_| DragPreview),
-                    );
-                let list = list.clone();
-                let ids = ids.clone();
-                let len = ids.len();
-                let previous = ids.clone();
-                let next = ids.clone();
-                row.key_context(ORDERED_LIST_ROW_CONTEXT)
-                    .aria_keyshortcuts("Alt+ArrowUp Alt+ArrowDown")
-                    .child(handle)
-                    .on_action({
-                        let list = list.clone();
-                        move |_: &MoveRowUp, _, cx| {
-                            if let Some(to) = adjacent_target(len, index, CursorDirection::Previous)
+            match filtering {
+                // Hidden rows keep the handle's room, so that filtering moves nothing.
+                Filtering::HidesRows => row
+                    .child(div().size(CONTROL_SIZE).flex_shrink_0())
+                    .child(content),
+                Filtering::ShowsAll => {
+                    let handle = grip()
+                        .id("drag-handle")
+                        .debug_selector(move || handle_selector(index))
+                        .role(Role::Image)
+                        .aria_label("Reorder row")
+                        .cursor(CursorStyle::OpenHand)
+                        .on_drag(
+                            DraggedRow {
+                                list: list_id,
+                                row: row_id.clone(),
+                                from: index,
+                            },
+                            move |_, _, _, cx| {
+                                let label = label.clone();
+                                cx.new(|_| DragPreview { label })
+                            },
+                        );
+                    let list = list.clone();
+                    let ids = ids.clone();
+                    let len = ids.len();
+                    let previous = ids.clone();
+                    let next = ids.clone();
+                    let over = drop_cover(list_id, row_id, index);
+                    row.key_context(ORDERED_LIST_ROW_CONTEXT)
+                        .aria_keyshortcuts("Alt+ArrowUp Alt+ArrowDown")
+                        .child(handle)
+                        .on_action({
+                            let list = list.clone();
+                            move |_: &MoveRowUp, _, cx| {
+                                if let Some(to) =
+                                    adjacent_target(len, index, CursorDirection::Previous)
+                                {
+                                    report_move(&list, &previous, index, to, cx);
+                                }
+                            }
+                        })
+                        .on_action({
+                            let list = list.clone();
+                            move |_: &MoveRowDown, _, cx| {
+                                if let Some(to) = adjacent_target(len, index, CursorDirection::Next)
+                                {
+                                    report_move(&list, &next, index, to, cx);
+                                }
+                            }
+                        })
+                        .child(content)
+                        // Last, so that the line it draws lies over the row's content.
+                        .child(over.on_drop(move |drag: &DraggedRow, _, cx| {
+                            if drag.list == list_id
+                                && let Some(from) = ids.iter().position(|id| *id == drag.row)
+                                && let Some(to) = drop_target(len, from, index)
                             {
-                                report_move(&list, &previous, index, to, cx);
+                                report_move(&list, &ids, from, to, cx);
                             }
-                        }
-                    })
-                    .on_action({
-                        let list = list.clone();
-                        move |_: &MoveRowDown, _, cx| {
-                            if let Some(to) = adjacent_target(len, index, CursorDirection::Next) {
-                                report_move(&list, &next, index, to, cx);
-                            }
-                        }
-                    })
-                    .on_drop(move |drag: &DraggedRow, _, cx| {
-                        if drag.list == list_id
-                            && let Some(from) = ids.iter().position(|id| *id == drag.row)
-                            && let Some(to) = drop_target(len, from, index)
-                        {
-                            report_move(&list, &ids, from, to, cx);
-                        }
-                    })
-            });
-            row.child(content)
+                        }))
+                }
+            }
         });
         let status = div()
             .id("status")
@@ -451,6 +519,98 @@ mod tests {
 
         let third = host.read_with(visual, |host, _| host.rows[2].0.clone());
         assert!(visual.update(|window, _| third.is_focused(window)));
+    }
+
+    #[gpui::test]
+    fn a_row_keeps_its_content_in_place_while_a_filter_hides_the_handles(cx: &mut TestAppContext) {
+        init(cx);
+        let (host, visual) =
+            cx.add_window_view(|window, cx| Host::new(Filtering::ShowsAll, window, cx));
+        let third = visual.debug_bounds("Third").expect("the content").left();
+
+        host.update(visual, |host, cx| {
+            host.filtering = Filtering::HidesRows;
+            cx.notify();
+        });
+        visual.run_until_parked();
+
+        assert_eq!(
+            visual.debug_bounds("Third").expect("the content").left(),
+            third
+        );
+        assert!(visual.debug_bounds("ordered-list-handle-0").is_none());
+    }
+
+    /// The rows of [`Host`] where the drop's line is drawn, with whether it is on their lower edge.
+    fn drop_lines(visual: &mut VisualTestContext) -> Vec<(&'static str, bool)> {
+        let rows = ["First", "Second", "Third"].map(|name| {
+            let selector = leak(row_selector(&format!("{name} row")));
+            (name, visual.debug_bounds(selector).expect("the row"))
+        });
+        visual.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let colour = gpui::Background::from(cx.theme().drag_border);
+            let scale = window.scale_factor();
+            window
+                .painted_quads()
+                .into_iter()
+                // A square border of one edge is painted as its colour, masked to that edge.
+                .filter(|quad| quad.background == colour)
+                .filter_map(|quad| {
+                    let line = quad.content_mask.bounds;
+                    let (name, _) = rows
+                        .iter()
+                        // The line lies inside the row's focus ring.
+                        .find(|(_, row)| row.scale(scale).contains(&line.center()))?;
+                    assert_eq!(line.size.height, DROP_LINE_WIDTH.scale(scale), "{name}");
+                    Some((*name, line.bottom() == quad.bounds.bottom()))
+                })
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn a_drag_shows_the_row_it_carries_and_a_line_where_the_drop_takes_it(cx: &mut TestAppContext) {
+        init(cx);
+        let (_host, visual) =
+            cx.add_window_view(|window, cx| Host::new(Filtering::ShowsAll, window, cx));
+        let button = MouseButton::Left;
+        let none = Modifiers::none();
+        let first = visual.debug_bounds("First").expect("the content");
+
+        for (handle, over, line) in [
+            ("ordered-list-handle-0", "Third", Some(("Third", true))),
+            ("ordered-list-handle-2", "First", Some(("First", false))),
+            ("ordered-list-handle-1", "Second", None),
+        ] {
+            let start = visual.debug_bounds(handle).expect("the handle").center();
+            let end = visual.debug_bounds(over).expect("the target").center();
+            visual.simulate_mouse_move(start, None, none);
+            visual.simulate_mouse_down(start, button, none);
+            visual.simulate_mouse_move(start + point(px(4.), px(0.)), button, none);
+            visual.simulate_mouse_move(end, button, none);
+            visual.run_until_parked();
+
+            assert_eq!(drop_lines(visual), Vec::from_iter(line), "{handle} {over}");
+            assert_eq!(visual.debug_bounds("First"), Some(first), "nothing moves");
+            let label = match handle {
+                "ordered-list-handle-0" => "First row",
+                "ordered-list-handle-1" => "Second row",
+                _ => "Third row",
+            };
+            assert!(
+                visual
+                    .debug_bounds(leak(drag_preview_selector(label)))
+                    .is_some(),
+                "the preview names {label}"
+            );
+
+            // Released on the handle it left, which moves nothing.
+            visual.simulate_mouse_move(start, button, none);
+            visual.simulate_mouse_up(start, button, none);
+            visual.run_until_parked();
+            assert_eq!(drop_lines(visual), Vec::new(), "the drag is over");
+        }
     }
 
     fn leak(text: String) -> &'static str {

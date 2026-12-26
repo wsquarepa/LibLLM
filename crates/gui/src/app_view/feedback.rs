@@ -134,7 +134,7 @@ type LeadsTo = Rc<RefCell<Option<Arrived>>>;
 type Arrived = Rc<dyn Fn(&App) -> bool>;
 
 /// Does what a toast's button is for. It gives what tells that this is done, which closes the
-/// toast, or `None` when it could not begin.
+/// toast, or `None` when the toast stays: it could not begin, or the text is still needed.
 type Press = Rc<dyn Fn(&mut Window, &mut App) -> Option<Arrived>>;
 
 /// The one button of a toast.
@@ -156,14 +156,28 @@ impl ToastAction {
         }
     }
 
+    /// The toast stays, as nothing tells whether the file manager opened.
     fn show_in_folder(path: PathBuf) -> Self {
         Self {
             selector: FEEDBACK_REVEAL_SELECTOR,
             label: "Show in folder",
             on_click: Rc::new(move |_, cx| {
                 reveal(&path, cx);
-                Some(Rc::new(|_| true))
+                None
             }),
+        }
+    }
+
+    /// Leaves the toast up, for one with what the user needs once the action is done: what to do
+    /// there, or the only copy of a text of theirs.
+    fn keeps_toast(self) -> Self {
+        let on_click = self.on_click;
+        Self {
+            on_click: Rc::new(move |window, cx| {
+                on_click(window, cx);
+                None
+            }),
+            ..self
         }
     }
 
@@ -258,10 +272,10 @@ impl ToastAction {
 /// A toast as plain data, which [`Toast::show`] raises. Its `level` picks the icon, `heading`
 /// goes above `message`, and a toast with an `id` replaces the one of that name already shown.
 ///
-/// A toast goes once its action has opened what it leads to, over which it would lie. An error or a
-/// warning stays until then or until it is closed. Any other toast hides by itself: after the
-/// toolkit's few seconds when it only says something, after [`ACTION_STAYS`] when it has an
-/// action.
+/// A toast goes once its action has opened what it leads to, over which it would lie, unless its
+/// text is needed after that. An error or a warning stays until then or until it is closed. Any
+/// other toast hides by itself: after the toolkit's few seconds when it only says something, after
+/// [`ACTION_STAYS`] when it has an action.
 pub(crate) struct Toast {
     level: Level,
     heading: Option<&'static str>,
@@ -486,6 +500,19 @@ pub(crate) fn failure(
     Toast::reported(Level::Error, title, report).show(window, cx);
 }
 
+/// [`failure`] for a `report` with the only copy of a message, a reply or an edit that was not
+/// stored. The toast stays when its Details is closed, so that the text can be read again.
+pub(crate) fn text_not_stored(
+    title: &'static str,
+    report: impl Into<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    Toast::new(Level::Error, title)
+        .action(ToastAction::details(title, report.into()).keeps_toast())
+        .show(window, cx);
+}
+
 /// The toast for all that Settings asked for and that failed once Settings was closed, as
 /// [`super::settings_failures::SettingsFailures`] tells it.
 pub(super) fn settings_failed(title: &'static str, report: impl Into<SharedString>) -> Toast {
@@ -529,7 +556,8 @@ pub(super) fn import_ended(
     ))
 }
 
-/// A sticky count with a report naming each preset file left on disk and why.
+/// A sticky count with a report naming each preset file left on disk and why, which stays while
+/// the user sets them right.
 pub(super) fn presets_not_imported(rejected: &[RejectedPresetFile]) -> Toast {
     const TITLE: &str = "Preset files were not imported";
     let files: Vec<String> = rejected
@@ -543,7 +571,7 @@ pub(super) fn presets_not_imported(rejected: &[RejectedPresetFile]) -> Toast {
     let report = format!("{summary}\n{}", files.join("\n"));
     Toast::new(Level::Error, summary)
         .heading(TITLE)
-        .action(ToastAction::details(TITLE, report.into()))
+        .action(ToastAction::details(TITLE, report.into()).keeps_toast())
 }
 
 /// One sticky failure toast that names every `[[regex]]` entry removed from `config.toml` without
@@ -586,17 +614,21 @@ pub(super) fn regex_rules_not_imported(report: &UnimportedRegexRules) -> Toast {
 }
 
 /// One sticky toast that names every `[macros]` entry the import renamed and every entry removed
-/// from `config.toml` without being imported, with an action that opens Library › Macros.
+/// from `config.toml` without being imported, with an action that opens Library › Macros, where
+/// the user goes by what the toast says.
 pub(super) fn macros_migrated(report: &MacroMigrationReport, view: WeakEntity<AppView>) -> Toast {
     Toast::new(Level::Warning, report.lines().join("\n"))
         .heading("Macros were renamed or not imported")
-        .action(ToastAction::opens_list(
-            view,
-            MACROS_MIGRATED_SELECTOR,
-            "Open Macros",
-            Kind::Macro,
-            AppView::open_macros,
-        ))
+        .action(
+            ToastAction::opens_list(
+                view,
+                MACROS_MIGRATED_SELECTOR,
+                "Open Macros",
+                Kind::Macro,
+                AppView::open_macros,
+            )
+            .keeps_toast(),
+        )
 }
 
 /// The toast for `count` enabled regex rules whose patterns do not compile and so are skipped,

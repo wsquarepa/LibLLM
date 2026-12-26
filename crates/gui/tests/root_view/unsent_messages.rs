@@ -732,6 +732,8 @@ async fn a_first_send_that_fails_behind_another_session_says_where_the_message_i
             "A message was not sent",
             &["It was left on the start screen.", "cannot create session"],
         );
+        advance_feedback_clock(&visual, Duration::from_secs(1));
+        assert_eq!(toast_count(&mut visual), 0, "{turn:?}");
         press(&mut visual, "escape");
         assert_eq!(stored_sessions().len(), ids.len(), "{turn:?}");
         press_new_chat_button(&mut visual);

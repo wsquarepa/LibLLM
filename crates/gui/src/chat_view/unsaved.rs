@@ -195,7 +195,7 @@ impl ChatView {
     pub(super) fn drop_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = self.unsaved_edit(cx) {
             let report = format!("Its message is no longer shown.\n\n{text}");
-            feedback::failure("An edit is not saved", report, window, cx);
+            feedback::text_not_stored("An edit is not saved", report, window, cx);
         }
         self.end_edit(window, cx);
     }

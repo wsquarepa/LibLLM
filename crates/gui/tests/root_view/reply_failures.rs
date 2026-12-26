@@ -960,6 +960,7 @@ async fn what_a_turn_left_for_another_session_cannot_store_is_in_a_report(cx: &m
         advance_feedback_clock(&visual, Duration::from_secs(1));
         click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
         assert_report_text(&feedback, title, &["injected message failure", text]);
+        assert_toast_stays(&mut visual);
         assert_eq!(chat_error(&view, &visual), None);
     }
 }
@@ -996,6 +997,7 @@ async fn an_unsaved_reply_that_something_else_takes_the_place_of_is_in_a_report(
         advance_feedback_clock(&visual, Duration::from_secs(1));
         click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
         assert_report_text(&feedback, "A reply is not saved", &["Half a"]);
+        assert_toast_stays(&mut visual);
     }
 }
 

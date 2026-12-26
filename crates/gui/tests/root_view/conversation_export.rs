@@ -221,6 +221,7 @@ async fn an_empty_sessions_export_entry_opens_no_submenu_under_the_pointer(
 async fn the_toast_of_an_export_can_be_closed_at_sight_and_hides_once_it_is_left_alone(
     cx: &mut TestAppContext,
 ) {
+    let revealed = reveals(cx);
     let _data_dir = isolated_data_dir();
     let (startup, _) = seeded_startup(&[("Alpha", 1)]);
     let (_view, mut visual) = open_visual_app_with(cx, startup);
@@ -235,7 +236,8 @@ async fn the_toast_of_an_export_can_be_closed_at_sight_and_hides_once_it_is_left
     export_to_toast(&mut visual, &out);
     wait_seconds(&visual, 6);
     assert_eq!(toast_count(&mut visual), 1, "it outlasts a plain toast");
-    hover(&mut visual, FEEDBACK_REVEAL_SELECTOR);
+    click(&mut visual, FEEDBACK_REVEAL_SELECTOR);
+    assert_eq!(revealed.borrow().len(), 1);
     wait_seconds(&visual, 60);
     assert_eq!(toast_count(&mut visual), 1, "the pointer holds it");
     visual.simulate_mouse_move(point(px(1.), px(1.)), None, Modifiers::none());

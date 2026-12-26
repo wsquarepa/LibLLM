@@ -286,6 +286,7 @@ async fn after_a_restore_that_removes_sessions_none_is_open_and_their_messages_a
         "A message was not sent",
         &["\"later\"", "Elsewhere"],
     );
+    assert_toast_stays(&mut visual);
 }
 
 #[cfg(unix)]

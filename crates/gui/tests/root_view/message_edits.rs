@@ -351,6 +351,7 @@ async fn an_open_session_that_cannot_be_loaded_says_so_and_its_edit_is_in_a_repo
         advance_feedback_clock(&visual, Duration::from_secs(1));
         click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
         assert_report_text(&feedback, "An edit is not saved", &[text]);
+        assert_toast_stays(&mut visual);
     }
 }
 

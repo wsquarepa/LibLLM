@@ -499,6 +499,13 @@ pub(crate) fn advance_feedback_clock(visual: &VisualTestContext, duration: Durat
     visual.run_until_parked();
 }
 
+/// Fails unless the one notification shown is still there after its button was pressed.
+pub(crate) fn assert_toast_stays(visual: &mut VisualTestContext) {
+    // One that closes is gone once it has finished disappearing.
+    advance_feedback_clock(visual, Duration::from_secs(1));
+    assert_eq!(toast_count(visual), 1, "the notification stays");
+}
+
 /// Lets `seconds` go by one at a time, as a timer that starts the next one needs.
 pub(crate) fn wait_seconds(visual: &VisualTestContext, seconds: u32) {
     for _ in 0..seconds {

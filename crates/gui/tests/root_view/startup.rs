@@ -1226,6 +1226,7 @@ fn assert_unimported_presets_are_named(
     assert_toast_text(feedback, "2 files stay on disk.");
     click(visual, FEEDBACK_DETAILS_SELECTOR);
     assert_report_text(feedback, "Preset files were not imported", &expected);
+    assert_toast_stays(visual);
     for (file, _) in UNIMPORTABLE_PRESETS {
         assert!(adamantine_config::data_dir().join(file).exists(), "{file}");
     }
@@ -1316,6 +1317,7 @@ async fn a_regex_table_added_after_the_import_is_saved_beside_the_config_and_nam
     );
     click(&mut visual, FEEDBACK_REVEAL_SELECTOR);
     assert_eq!(revealed.borrow().as_slice(), std::slice::from_ref(file));
+    assert_toast_stays(&mut visual);
     assert_eq!(
         std::fs::read_to_string(&config).expect("the config is read"),
         ""
@@ -1352,6 +1354,7 @@ async fn a_macro_table_added_after_the_import_is_named_in_a_sticky_toast_that_op
         view.library()
             .is_some_and(|library| library.read(cx).filter_label() == "Filter macros")
     }));
+    assert_toast_stays(&mut visual);
 }
 
 #[gpui::test]

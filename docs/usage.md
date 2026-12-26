@@ -100,7 +100,7 @@ Type `/` into an empty composer, or press Ctrl+K, to list the commands. Type to 
 
 | Command | What it does |
 |---|---|
-| `/clear` | Open the start screen without creating a session |
+| `/clear`, `/new` | Open the start screen without creating a session |
 | `/retry` | Ask for another version of the last reply |
 | `/continue`, `/cont` | Go on from where the last reply stops |
 | `/macro <name> <args>`, `/m` | Send a [macro](#macros) |

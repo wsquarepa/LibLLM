@@ -186,6 +186,25 @@ async fn the_drawer_filters_by_name_alias_and_description(cx: &mut TestAppContex
     assert_said_by_the_hint(&view, &mut visual, "Unknown command /zzz");
 }
 
+#[gpui::test]
+async fn new_and_enter_open_the_start_screen_and_leave_the_reply(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let server = chat_server(&runtime);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let messages = [(Role::User, "Hello"), (Role::Assistant, "Hi")];
+    let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &messages);
+
+    type_message(&mut visual, "/new");
+    press_enter(&mut visual);
+    settle_stored_work(&mut visual);
+
+    assert_eq!(open_id(&view, &visual), None);
+    assert_eq!(composer_text(&view, &visual), "");
+    assert_eq!(stored_messages(&id).len(), messages.len());
+    assert!(completion_prompts(&runtime, &server).is_empty());
+}
+
 /// Lists the commands that match "re", `/retry` and then `/continue`, has `take` take `/continue`,
 /// and expects it to have run.
 fn assert_continues(cx: &mut TestAppContext, take: impl FnOnce(&mut VisualTestContext)) {

@@ -40,6 +40,7 @@ mod tests {
     fn every_command_runs_its_intended_action() {
         for (name, action) in [
             ("/clear", Action::OpenStartScreen),
+            ("/new", Action::OpenStartScreen),
             ("/retry", Action::Retry),
             ("/continue", Action::Continue),
             ("/cont", Action::Continue),

@@ -46,7 +46,7 @@ pub const COMMANDS: &[CommandInfo] = &[
     CommandInfo {
         action: Action::OpenStartScreen,
         name: "/clear",
-        aliases: &[],
+        aliases: &["/new"],
         description: "Open the start screen",
     },
     MACRO,
@@ -156,6 +156,7 @@ mod tests {
         assert_eq!(find("/clear").map(|c| c.name), Some("/clear"));
         assert_eq!(find("/cont").map(|c| c.name), Some("/continue"));
         assert_eq!(find("/m").map(|c| c.name), Some("/macro"));
+        assert_eq!(find("/new").map(|c| c.name), Some("/clear"));
     }
 
     #[test]
@@ -167,7 +168,7 @@ mod tests {
     #[test]
     fn next_is_found_by_its_name_and_by_its_description() {
         assert_eq!(find("/next").map(|c| c.name), Some("/next"));
-        assert_eq!(matched_names("/ne"), ["/next"]);
+        assert_eq!(matched_names("/ne"), ["/clear", "/next"]);
         assert_eq!(matched_names("ROUND"), ["/next"]);
     }
 
@@ -187,15 +188,7 @@ mod tests {
     fn find_knows_nothing_else() {
         assert_eq!(find("/nonexistent"), None);
         assert_eq!(find("clear"), None);
-        for removed in [
-            "/new",
-            "/branch",
-            "/character",
-            "/persona",
-            "/me",
-            "/quit",
-            "/exit",
-        ] {
+        for removed in ["/branch", "/character", "/persona", "/me", "/quit", "/exit"] {
             assert_eq!(find(removed), None, "{removed}");
         }
     }
@@ -254,6 +247,12 @@ mod tests {
     #[test]
     fn a_bare_query_also_matches_descriptions_ignoring_case() {
         assert_eq!(matched_names("START screen"), ["/clear"]);
+    }
+
+    /// Without its alias, `/new` would list only the descriptions that say "new", `/retry` first.
+    #[test]
+    fn new_lists_the_command_that_opens_the_start_screen_first() {
+        assert_eq!(matched_names("new").first(), Some(&"/clear"));
     }
 
     #[test]
@@ -335,7 +334,6 @@ mod tests {
         );
         assert_eq!(parse_input("/"), Input::Unknown { name: "/" });
         assert_eq!(parse_input("/CLEAR"), Input::Unknown { name: "/CLEAR" });
-        assert_eq!(parse_input("/new"), Input::Unknown { name: "/new" });
     }
 
     #[test]

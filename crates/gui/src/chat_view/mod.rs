@@ -2480,7 +2480,7 @@ impl Render for ChatView {
         self.sync_draft();
         self.note_focused_row(window, cx);
         self.drop_stale_hold(window);
-        self.scroll_to_reached();
+        self.show_reached(window, cx);
         let held = self.held_row(window, cx);
         let (rail, drawn_rail) = self.prompt_rail(cx).unzip();
         let view = cx.entity();

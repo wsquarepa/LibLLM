@@ -14,12 +14,13 @@ use adamantine_core::session::{NodeId, Role};
 use gpui::{
     AnyElement, App, Bounds, Context, Element, ElementId, FocusHandle, GlobalElementId,
     InspectorElementId, InteractiveElement, IntoElement, LayoutId, ListAlignment, ListOffset,
-    ListState, ParentElement as _, Pixels, Point, SharedString, Size, Styled as _, Window, div, px,
+    ListState, ParentElement as _, Pixels, Point, SharedString, Size, Styled as _, Window, div,
+    point, px, size,
 };
 use gpui_base::{Scrollbar, ScrollbarAxis, ScrollbarHandle, TextSelection};
 use gpui_component::{ActiveTheme as _, WindowExt as _, v_flex};
 
-use super::held_row::{Place, into_view};
+use super::held_row::Place;
 use super::{
     BOTTOM_TOLERANCE_PX, ChatView, LINE_FOR_THE_TEXT, Open, Row, WAITING_FOR_REPLY, at_bottom,
     message_row,
@@ -143,15 +144,27 @@ pub(super) struct MessageList {
     /// Whether the list has forgotten the heights that stand in for those of rows not laid out.
     hints_due: bool,
     look: Option<Look>,
-    /// How far down the next frame scrolls the list to show what Tab reached.
-    reached: Rc<Cell<Pixels>>,
+    /// What Tab reached since the last frame, for the next one to show.
+    reached: Reached,
 }
 
-/// Has the toolkit work out how far to scroll the list for a control in it that a key reaches. The
-/// list itself is scrolled by the next frame, as where it stays has to follow.
+/// From where to where down the window something was painted that Tab reached, if anything.
+type Reached = Rc<Cell<Option<Range<Pixels>>>>;
+
+/// As high as the highest control in a message, the portrait with its focus ring, or higher.
+const CONTROL_HEIGHT: Pixels = px(100.);
+
+/// The room that [`ReachedInList`] tells the toolkit there is to scroll in, either way. It is more
+/// than any message needs, and little enough for a place in it to be exact to a part of a pixel.
+const ROOM_TO_SCROLL: Pixels = px(500_000.);
+
+/// Has the toolkit tell where a control in the list is that a key reaches out of view. It tells
+/// only how far to scroll for that, going by where the control is painted, which is not where its
+/// row belongs when that is out of view. So the list is not scrolled here, but by the next frame,
+/// which knows better.
 struct ReachedInList {
     state: ListState,
-    down: Rc<Cell<Pixels>>,
+    reached: Reached,
 }
 
 impl ScrollbarHandle for ReachedInList {
@@ -160,15 +173,25 @@ impl ScrollbarHandle for ReachedInList {
     }
 
     fn offset(&self) -> Point<Pixels> {
-        self.state.scroll_px_offset_for_scrollbar()
+        point(px(0.), -ROOM_TO_SCROLL)
     }
 
     fn set_offset(&self, offset: Point<Pixels>) {
-        self.down.set(self.offset().y - offset.y);
+        let view = self.viewport_bounds();
+        let down = offset.y - self.offset().y;
+        // The control goes to the edge of the view that it is past.
+        self.reached.set(Some(if down > px(0.) {
+            let top = view.top() - down;
+            top..top + CONTROL_HEIGHT
+        } else {
+            let bottom = view.bottom() - down;
+            bottom - CONTROL_HEIGHT..bottom
+        }));
     }
 
     fn content_size(&self) -> Size<Pixels> {
-        ScrollbarHandle::content_size(&self.state)
+        let view = self.viewport_bounds().size;
+        size(view.width, view.height + ROOM_TO_SCROLL * 2.)
     }
 }
 
@@ -199,19 +222,12 @@ impl MessageList {
     pub(super) fn shows_what_tab_reaches<E: InteractiveElement>(&self, area: E) -> E {
         let controls = ReachedInList {
             state: self.state.clone(),
-            down: self.reached.clone(),
+            reached: self.reached.clone(),
         };
         let area = Scrollbar::bind_scroll_parent(area, Rc::new(controls), ScrollbarAxis::Vertical);
-        let (state, down) = (self.state.clone(), self.reached.clone());
+        let reached = self.reached.clone();
         reveals_links(area, move |link, window, _| {
-            let view = state.viewport_bounds();
-            let device_pixel = px(1. / window.scale_factor());
-            let moved = into_view(
-                link.top()..link.bottom(),
-                view.top()..view.bottom(),
-                device_pixel,
-            );
-            down.set(-moved.unwrap_or_default());
+            reached.set(Some(link.top()..link.bottom()));
             window.refresh();
         })
     }
@@ -223,10 +239,9 @@ impl MessageList {
         self.hints_due = true;
     }
 
-    /// How far down to scroll the list to show what Tab reached, once.
-    pub(super) fn take_reached(&self) -> Option<Pixels> {
-        let down = self.reached.take();
-        (down != px(0.)).then_some(down)
+    /// Where what Tab reached since the last frame was painted, once.
+    pub(super) fn take_reached(&self) -> Option<Range<Pixels>> {
+        self.reached.take()
     }
 
     /// Has every row out of view laid out again before its height is used, counting on the former

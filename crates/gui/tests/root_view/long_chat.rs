@@ -593,6 +593,68 @@ async fn tab_scrolls_back_to_the_chip_of_a_message_whose_header_a_wheel_moved_aw
     );
 }
 
+/// Two links on one line, the next Tab stop after the first being the second.
+const TWO_LINKS: &str = "[one](https://example.com/1) and [two](https://example.com/2)";
+
+/// Asserts that Tab from the first link of [`TWO_LINKS`] in message `index`, which is out of view,
+/// goes to the second and shows it, and that Shift+Tab from there, moved away by `delta_y` again,
+/// goes back.
+fn assert_tab_comes_back_to(visual: &mut VisualTestContext, index: usize, delta_y: f32) {
+    let list = bounds_of(visual, MESSAGE_LIST_SELECTOR);
+    for (key, name) in [("tab", "two"), ("shift-tab", "one")] {
+        wheel(visual, delta_y);
+        let away = bounds_of(visual, leak(body_selector(index)));
+        assert!(
+            away.top() >= list.bottom() || away.bottom() <= list.top(),
+            "before {key}: {away:?} in {list:?}"
+        );
+
+        keys(visual, key);
+
+        assert_eq!(focused_name(visual).as_deref(), Some(name));
+        let text = bounds_of(visual, leak(body_selector(index)));
+        assert!(
+            text.top() >= list.top() && text.bottom() <= list.bottom(),
+            "{key} to {name}: {text:?} in {list:?}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn tab_comes_back_to_a_message_the_wheel_moved_out_of_view(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let long = "Line\n\n".repeat(120);
+    let messages = [(Role::User, TWO_LINKS), (Role::Assistant, &long)];
+    let (_view, mut visual, _) = open_chat(cx, NO_SERVER, &messages);
+    focus_message(&mut visual, 0);
+    press_until_focused(&mut visual, "tab", "one");
+
+    assert_tab_comes_back_to(&mut visual, 0, -900.);
+
+    wheel(&mut visual, -900.);
+    keys(&mut visual, "shift-tab");
+    let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+    let shown = bounds_of(&mut visual, leak(message_selector(0)));
+    assert!(
+        shown.top() >= list.top() && shown.bottom() <= list.bottom(),
+        "a button over the text: {shown:?} in {list:?}"
+    );
+}
+
+#[gpui::test]
+async fn tab_comes_back_to_a_message_far_above_or_below_what_is_in_view(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let mut messages = vec![(Role::User, TEXT); 60];
+    messages[30].1 = TWO_LINKS;
+    let (_view, mut visual, _) = open_chat(cx, NO_SERVER, &messages);
+    focus_message(&mut visual, 30);
+    press_until_focused(&mut visual, "tab", "one");
+
+    for delta_y in [-1200., 1200.] {
+        assert_tab_comes_back_to(&mut visual, 30, delta_y);
+    }
+}
+
 #[gpui::test]
 async fn a_chip_that_left_the_view_under_its_viewer_gets_the_focus_back(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();

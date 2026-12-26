@@ -56,12 +56,15 @@ pub(super) enum Reveal {
     AtTop(usize),
     /// As little as shows the whole of it, or its top when it is higher than the list.
     Nearest(usize),
+    /// To this far under the top edge of the list, which shows what Tab reached in it. The list
+    /// goes on following its end if it is there then.
+    To(usize, Pixels),
 }
 
 impl Reveal {
     fn row_mut(&mut self) -> &mut usize {
         match self {
-            Self::AtTop(row) | Self::Nearest(row) => row,
+            Self::AtTop(row) | Self::Nearest(row) | Self::To(row, _) => row,
         }
     }
 }
@@ -151,12 +154,43 @@ impl ChatView {
         };
     }
 
-    /// Scrolls the list to show what Tab reached since the last frame, if that is out of view.
-    pub(super) fn scroll_to_reached(&mut self) {
-        if let Some(down) = self.list.take_reached() {
-            self.list.state.scroll_by(down);
-            self.list_scrolled();
+    /// Has the list scrolled to show what Tab reached since the last frame, if that is out of view.
+    pub(super) fn show_reached(&mut self, window: &Window, cx: &App) {
+        let (Some(reached), Some(list)) = (self.list.take_reached(), self.list_bounds) else {
+            return;
+        };
+        let view = self.list.viewport(list);
+        let mut rows = self.open.rows.iter();
+        let row = rows.position(|row| row.focus.contains_focused(window, cx));
+        let shown = row.and_then(|row| {
+            let top = self.top_to_show(row, reached, view.top()..view.bottom(), window)?;
+            Some((row, top))
+        });
+        if let Some((row, top)) = shown {
+            self.reveal(Reveal::To(row, top));
         }
+    }
+
+    /// How far under the top edge of the list row `row` has to start for its `line` to be in
+    /// `view`, at the top of that if it is higher. Goes by where the last frame painted both.
+    /// `None` when the line is in view.
+    fn top_to_show(
+        &self,
+        row: usize,
+        line: Range<Pixels>,
+        view: Range<Pixels>,
+        window: &Window,
+    ) -> Option<Pixels> {
+        let list = self.list_bounds?;
+        let (top, painted) = (self.row_top(row)?, self.painted_top(row)?);
+        // From where the row is painted to where it counts as being.
+        let line_at = |at: Pixels| at - painted + list.top() + top;
+        let moved = into_view(
+            line_at(line.start)..line_at(line.end),
+            view,
+            px(1. / window.scale_factor()),
+        )?;
+        Some(top + moved)
     }
 
     /// Lets go of the row held in place once the window has another size.
@@ -268,6 +302,7 @@ impl ChatView {
         }
         let dock_grew = placed.is_some_and(|placed| bounds.size.height < placed.size.height);
         let covers_end = dock_grew && self.is_at_bottom();
+        let reaches = matches!(self.open.reveal, Some(Reveal::To(..)));
         let reveal = self.open.reveal.map(|reveal| self.reveal_top(reveal));
         let chat_is_new = self.first_row_in_view().is_none();
         self.list_bounds = Some(bounds);
@@ -329,7 +364,7 @@ impl ChatView {
             // The end may have left the view or come back to it, which shows once the list is
             // laid out.
             self.open.end_may_have_moved |=
-                revealed.is_none() && !matches!(self.open.place, Place::Held(_));
+                (revealed.is_none() || reaches) && !matches!(self.open.place, Place::Held(_));
             self.list.state.scroll_to(offset);
         } else if self.is_following() {
             self.list.state.scroll_to_end();
@@ -341,6 +376,7 @@ impl ChatView {
     fn reveal_top(&self, reveal: Reveal) -> Option<(usize, Edge)> {
         let row = match reveal {
             Reveal::AtTop(row) => return Some((row, Edge::Top)),
+            Reveal::To(row, top) => return Some((row, Edge::UnderTop(top))),
             Reveal::Nearest(row) => row,
         };
         let above = self.first_row_in_view().is_none_or(|first| row < first);
@@ -375,24 +411,17 @@ impl ChatView {
             }
             self.hold_drawn_row(row);
         }
-        let (Some(caret), Some(top), Some(painted)) =
-            (caret, self.row_top(row), self.painted_top(row))
-        else {
-            return;
-        };
-        // From where the row is painted to where it counts as being.
-        let line = |at: Pixels| at - painted + list.top() + top;
-        let moved = into_view(
-            line(caret.top())..line(caret.bottom()),
-            list.top()..list.bottom() - self.strip_height(),
-            px(1. / window.scale_factor()),
-        );
+        let Some(caret) = caret else { return };
+        let line = caret.top()..caret.bottom();
+        let view = list.top()..list.bottom() - self.strip_height();
+        let top = self.top_to_show(row, line, view, window);
         if let Place::Held(hold) = &mut self.open.place
             && hold.row == row
-            && let Some(moved) = moved
+            && let Some(top) = top
         {
-            hold.top = top + moved;
-            hold.follows_end &= moved < px(0.);
+            let moves_up = top < hold.top;
+            hold.top = top;
+            hold.follows_end &= moves_up;
             cx.defer_in(window, |_, _, cx| cx.notify());
         }
     }
@@ -400,11 +429,7 @@ impl ChatView {
 
 /// How far down `line` moves to be in `view`, at its top if it is higher than that. `None` for less
 /// than a `device_pixel`: what is drawn lies on whole ones, so it may never come any closer.
-pub(super) fn into_view(
-    line: Range<Pixels>,
-    view: Range<Pixels>,
-    device_pixel: Pixels,
-) -> Option<Pixels> {
+fn into_view(line: Range<Pixels>, view: Range<Pixels>, device_pixel: Pixels) -> Option<Pixels> {
     let bottom = view.end.max(view.start + (line.end - line.start));
     let moved = (view.start - line.start).max((bottom - line.end).min(px(0.)));
     (moved.abs() >= device_pixel).then_some(moved)
@@ -413,6 +438,8 @@ pub(super) fn into_view(
 #[derive(Clone, Copy)]
 enum Edge {
     Top,
+    /// Not at an edge, but this far under the top one.
+    UnderTop(Pixels),
     Bottom,
 }
 
@@ -477,6 +504,7 @@ impl Rows<'_, '_> {
     fn offset_revealing(&mut self, row: usize, edge: Edge) -> ListOffset {
         let top = match edge {
             Edge::Top => self.view.list.ring,
+            Edge::UnderTop(top) => top,
             Edge::Bottom => {
                 let height = self.row_height(row);
                 self.lowest_top(height)

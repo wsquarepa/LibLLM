@@ -5,9 +5,14 @@
 //! here instead: by counting the Tab stops of the text, in the order of the links in its source,
 //! and by asking the text where it drew that part of its source. A toolkit whose links report their
 //! place as its controls do would replace this module.
+//!
+//! Ceiling: nothing tells the places of the links in an HTML block and of those among the
+//! footnotes at the end, so Tab does not scroll to them. A link in a line with code, a picture or
+//! a footnote's mark has a Tab stop on each line it is wrapped to, or more. When that leaves open
+//! which of several links has the focus, they are shown together, or not at all if the view has no
+//! room for all of them.
 
 use std::cell::Cell;
-use std::ops::RangeInclusive;
 
 use gpui::{
     Action, App, Bounds, Entity, FocusHandle, InteractiveElement, KeystrokeEvent, Modifiers,
@@ -16,13 +21,22 @@ use gpui::{
 use gpui_base::text::CaretAffinity;
 use gpui_component::text::TextViewState;
 
-use crate::markdown::tab_stops;
+use crate::markdown::{TabStops, tab_stops};
 
 /// Asks what is around the focus to show the link that has it. The text the link is in fills in
 /// where that is, then what scrolls it scrolls.
 #[derive(Action, Clone, Default, PartialEq)]
 #[action(no_json, no_register)]
-struct RevealLink(Cell<Option<Bounds<Pixels>>>);
+struct RevealLink(Cell<Option<Drawn>>);
+
+/// Where the link that has the focus was drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Drawn {
+    /// It is somewhere in here.
+    bounds: Bounds<Pixels>,
+    /// Whether it is all of that, not one of several links.
+    is_exact: bool,
+}
 
 /// After a Tab in a window, has a link that got the focus shown.
 pub(crate) fn reveal_after_tab(event: &KeystrokeEvent, window: &mut Window, cx: &mut App) {
@@ -54,38 +68,41 @@ pub(crate) fn is_no_link<E: InteractiveElement>(control: E) -> E {
     control.on_action(|_: &RevealLink, _, _| {})
 }
 
-/// Has `area` run `show` with where a link in it is when Tab reaches that.
+/// Has `area`, which shows as much of its contents at once as is `view` high, run `show` with what
+/// is to be in view when Tab reaches a link in it.
 pub(crate) fn reveals_links<E: InteractiveElement>(
     area: E,
+    view: impl Fn() -> Pixels + 'static,
     show: impl Fn(Bounds<Pixels>, &mut Window, &mut App) + 'static,
 ) -> E {
-    area.on_action(
-        move |reveal: &RevealLink, window, cx| match reveal.0.get() {
-            Some(link) => show(link, window, cx),
-            None => cx.propagate(),
-        },
-    )
+    area.on_action(move |reveal: &RevealLink, window, cx| {
+        // Of several links that do not fit, the one with the focus could end up out of view.
+        if let Some(link) = reveal.0.get()
+            && (link.is_exact || link.bounds.size.height <= view())
+        {
+            show(link.bounds, window, cx);
+        }
+    })
 }
 
-/// Where the link of `text` that has the focus was last drawn, in view or not.
-fn focused_link(
-    text: &Entity<TextViewState>,
-    window: &mut Window,
-    cx: &mut App,
-) -> Option<Bounds<Pixels>> {
+/// Where the link of `text` that has the focus was last drawn, in view or not. `None` when that
+/// cannot be told.
+fn focused_link(text: &Entity<TextViewState>, window: &mut Window, cx: &mut App) -> Option<Drawn> {
     let (place, count) = place_in_text(text.read(cx).focus_handle().clone(), window, cx)?;
     let text = text.read(cx);
-    let stops = tab_stops(text.rendered_text().source());
-    let last = stops.len().checked_sub(1)?;
-    let candidates = candidates(place, count, stops.len());
-    stops[(*candidates.start()).min(last)..=(*candidates.end()).min(last)]
-        .iter()
-        .filter_map(|source| {
+    let known = tab_stops(text.rendered_text().source());
+    let drawn = candidates(&known, place, count)
+        .map(|stops| {
+            let source = stops.source.as_ref()?;
             let start = text.bounds_for_source_offset(source.start, CaretAffinity::Downstream)?;
             let end = text.bounds_for_source_offset(source.end, CaretAffinity::Upstream)?;
             Some(start.union(&end))
         })
-        .reduce(|shown, stop| shown.union(&stop))
+        .collect::<Option<Vec<_>>>()?;
+    Some(Drawn {
+        bounds: drawn.iter().copied().reduce(|all, link| all.union(&link))?,
+        is_exact: drawn.len() == 1,
+    })
 }
 
 /// Which of the Tab stops within `text` has the focus, and how many there are, going by the last
@@ -110,28 +127,69 @@ fn place_in_text(text: FocusHandle, window: &mut Window, cx: &mut App) -> Option
     Some((before, before + 1 + after))
 }
 
-/// Which of the `known` stops read from a source the one at `place` of the `count` drawn may be.
-/// Mostly there are as many of both. The toolkit draws more of them for a link that is wrapped in a
-/// line with code, one for each line, and fewer for one without text, so then it can be any of
-/// several.
-///
-/// Ceiling: those several can take more room than the window has, and a link of an HTML block is
-/// not among the known.
-fn candidates(place: usize, count: usize, known: usize) -> RangeInclusive<usize> {
-    let more = count.saturating_sub(known);
-    let fewer = known.saturating_sub(count);
-    place.saturating_sub(more)..=place + fewer
+/// Which of the `known` parts of a text the Tab stop at `place` of the `count` drawn may belong to:
+/// those that leave the stops before and after it to the parts before and after. None when the
+/// text is not drawn as those parts.
+fn candidates(known: &[TabStops], place: usize, count: usize) -> impl Iterator<Item = &TabStops> {
+    let after = count - 1 - place;
+    known.iter().enumerate().filter_map(move |(index, stops)| {
+        let (least_before, most_before) = total(&known[..index]);
+        let (least_after, most_after) = total(&known[index + 1..]);
+        let least = count.saturating_sub(most_before.min(place) + most_after.min(after));
+        let may_be = least_before <= place
+            && least_after <= after
+            && least <= *stops.count.end()
+            && *stops.count.start() <= count - least_before - least_after;
+        may_be.then_some(stops)
+    })
+}
+
+/// How many Tab stops `parts` have together, at least and at most.
+fn total(parts: &[TabStops]) -> (usize, usize) {
+    parts.iter().fold((0, 0), |(least, most), part| {
+        (
+            least + part.count.start(),
+            most.saturating_add(*part.count.end()),
+        )
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::ops::RangeInclusive;
+
     use super::candidates;
+    use crate::markdown::TabStops;
 
     #[test]
-    fn a_stop_is_known_exactly_when_all_are_and_otherwise_within_the_difference() {
-        assert_eq!(candidates(3, 5, 5), 3..=3);
-        assert_eq!(candidates(3, 5, 4), 2..=3);
-        assert_eq!(candidates(0, 5, 3), 0..=0);
-        assert_eq!(candidates(1, 3, 5), 1..=3);
+    fn a_stop_may_belong_to_what_leaves_the_others_their_own() {
+        const MANY: usize = usize::MAX;
+        // How many stops each part may have, how many are drawn, and the parts each may be of.
+        type Case<'a> = (&'a [RangeInclusive<usize>], &'a [&'a [usize]]);
+        let cases: [Case; 6] = [
+            (&[1..=1, 1..=1], &[&[0], &[1]]),
+            (&[1..=1, 3..=MANY, 1..=1], &[&[0], &[1], &[1], &[1], &[2]]),
+            (&[1..=MANY, 1..=MANY], &[&[0], &[0, 1], &[1]]),
+            (&[1..=1, 0..=MANY, 1..=1], &[&[0], &[2]]),
+            (&[1..=1, 1..=1, 0..=MANY], &[&[0], &[1], &[2]]),
+            // Not drawn as the source has it.
+            (&[1..=1, 1..=1], &[&[], &[], &[]]),
+        ];
+        for (counts, expected) in cases {
+            let known: Vec<_> = (counts.iter().enumerate())
+                .map(|(index, count)| TabStops {
+                    source: Some(index..index),
+                    count: count.clone(),
+                })
+                .collect();
+            let found: Vec<Vec<usize>> = (0..expected.len())
+                .map(|place| {
+                    candidates(&known, place, expected.len())
+                        .filter_map(|part| Some(part.source.as_ref()?.start))
+                        .collect()
+                })
+                .collect();
+            assert_eq!(found, expected, "{counts:?}");
+        }
     }
 }

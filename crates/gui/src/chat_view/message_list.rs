@@ -236,12 +236,17 @@ impl MessageList {
             reached: self.reached.clone(),
             covered: self.covered.clone(),
         };
-        let area = Scrollbar::bind_scroll_parent(area, Rc::new(controls), ScrollbarAxis::Vertical);
+        let controls = Rc::new(controls);
+        let area = Scrollbar::bind_scroll_parent(area, controls.clone(), ScrollbarAxis::Vertical);
         let reached = self.reached.clone();
-        reveals_links(area, move |link, window, _| {
-            reached.set(Some(link.top()..link.bottom()));
-            window.refresh();
-        })
+        reveals_links(
+            area,
+            move || controls.viewport_bounds().size.height,
+            move |link, window, _| {
+                reached.set(Some(link.top()..link.bottom()));
+                window.refresh();
+            },
+        )
     }
 
     /// Starts the list of another chat, of no rows yet.

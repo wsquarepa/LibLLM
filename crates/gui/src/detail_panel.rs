@@ -122,10 +122,15 @@ impl RenderOnce for Scrolled {
             .clone();
         let contents = v_flex().p(PADDING).gap(GAP).children(self.contents);
         let page = page(self.id, &scroll, contents).w_full();
-        reveals_links(page, move |link, window, _| {
-            scroll_to_drawn(&scroll, link);
-            window.refresh();
-        })
+        let view = scroll.clone();
+        reveals_links(
+            page,
+            move || view.bounds().size.height,
+            move |link, window, _| {
+                scroll_to_drawn(&scroll, link);
+                window.refresh();
+            },
+        )
     }
 }
 

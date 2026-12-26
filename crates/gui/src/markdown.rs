@@ -1,6 +1,6 @@
 //! Read-only Markdown shared by the chat, Library, and new-chat wizard.
 
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::panic::catch_unwind;
 use std::sync::LazyLock;
 
@@ -167,35 +167,132 @@ fn collect_code_blocks(markdown: &str, node: &Node, blocks: &mut Vec<CodeBlockSo
     }
 }
 
-/// Where what is a Tab stop in rendered `markdown` stands in it, in order: each link, and each
-/// fenced code block for its Copy button. Empty for markdown that cannot be parsed. The links of
-/// an HTML block are not among them.
-pub(crate) fn tab_stops(markdown: &str) -> Vec<Range<usize>> {
+/// A part of markdown that is drawn as Tab stops.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TabStops {
+    /// Where it stands in the markdown, if that is known.
+    pub(crate) source: Option<Range<usize>>,
+    /// How many Tab stops it may be drawn as.
+    pub(crate) count: RangeInclusive<usize>,
+}
+
+/// Links of which neither the number nor the places are known.
+const UNKNOWN_LINKS: TabStops = TabStops {
+    source: None,
+    count: 0..=usize::MAX,
+};
+
+/// What is drawn as Tab stops in rendered `markdown`, in the order it is drawn: links, and fenced
+/// code blocks for their Copy buttons. Empty for markdown that cannot be parsed.
+pub(crate) fn tab_stops(markdown: &str) -> Vec<TabStops> {
     let mut stops = Vec::new();
     if let Some(root) = parse(markdown) {
-        collect_tab_stops(markdown, &root, &mut stops);
+        collect_tab_stops(markdown, &root, None, &mut stops);
+        // The footnotes are drawn after all else, each with links back to its marks.
+        if holds(&root, &|node| matches!(node, Node::FootnoteDefinition(_))) {
+            stops.push(UNKNOWN_LINKS);
+        }
     }
     stops
 }
 
-fn collect_tab_stops(markdown: &str, node: &Node, stops: &mut Vec<Range<usize>>) {
-    let is_stop = match node {
-        Node::Link(_) | Node::LinkReference(_) | Node::FootnoteReference(_) => true,
-        Node::Code(_) => node
-            .position()
-            .is_some_and(|position| is_fenced_code_at(markdown, position.start.offset)),
-        _ => false,
+/// Collects the Tab stops of `node`. For one within a line of text, `in_pieces` tells whether the
+/// toolkit draws that text in pieces, with a Tab stop for each piece of a link: one starts at each
+/// new line, and where words turn into code. Any other text has one for each link.
+fn collect_tab_stops(
+    markdown: &str,
+    node: &Node,
+    in_pieces: Option<bool>,
+    stops: &mut Vec<TabStops>,
+) {
+    let count = match node {
+        Node::Link(_) | Node::LinkReference(_) => {
+            let least = least_pieces(node);
+            let most = if in_pieces == Some(true) {
+                usize::MAX
+            } else {
+                1
+            };
+            // The toolkit lets no key reach a link that is only a picture.
+            (least > 0).then_some(least..=most)
+        }
+        Node::FootnoteReference(_) => Some(1..=1),
+        Node::Code(code) => (code.position.as_ref())
+            .is_some_and(|position| is_fenced_code_at(markdown, position.start.offset))
+            .then_some(1..=1),
+        Node::Html(html) => {
+            if in_pieces.is_none() && !is_drawn_literally(&html.value) {
+                stops.push(UNKNOWN_LINKS);
+            }
+            None
+        }
+        Node::FootnoteDefinition(_) => None,
+        _ => {
+            let in_pieces = match node {
+                Node::Paragraph(_) | Node::Heading(_) | Node::TableCell(_) => {
+                    Some(holds(node, &breaks_into_pieces))
+                }
+                _ => in_pieces,
+            };
+            for child in node.children().into_iter().flatten() {
+                collect_tab_stops(markdown, child, in_pieces, stops);
+            }
+            None
+        }
     };
-    if is_stop {
-        stops.extend(
-            node.position()
+    stops.extend(count.map(|count| {
+        TabStops {
+            source: node
+                .position()
                 .map(|position| position.start.offset..position.end.offset),
-        );
-    } else {
-        for child in node.children().into_iter().flatten() {
-            collect_tab_stops(markdown, child, stops);
+            count,
+        }
+    }));
+}
+
+/// Whether a text that holds `node` is drawn in pieces.
+fn breaks_into_pieces(node: &Node) -> bool {
+    matches!(
+        node,
+        Node::InlineCode(_)
+            | Node::Image(_)
+            | Node::ImageReference(_)
+            | Node::FootnoteReference(_)
+            | Node::Html(_)
+    )
+}
+
+/// Whether `is_it` is true of `node` or of anything in it.
+fn holds(node: &Node, is_it: &dyn Fn(&Node) -> bool) -> bool {
+    is_it(node) || (node.children().into_iter().flatten()).any(|child| holds(child, is_it))
+}
+
+/// How many pieces the text of `link` is drawn in at least, which is when it is all on one line.
+fn least_pieces(link: &Node) -> usize {
+    /// Counts on from `pieces`. `in_code` tells of the last one, unless it has ended.
+    fn count(node: &Node, pieces: &mut usize, in_code: &mut Option<bool>) {
+        let (text, is_code) = match node {
+            Node::Text(text) => (&text.value, false),
+            Node::InlineCode(code) => (&code.value, true),
+            Node::Image(_) | Node::ImageReference(_) => {
+                *in_code = None;
+                return;
+            }
+            _ => {
+                for child in node.children().into_iter().flatten() {
+                    count(child, pieces, in_code);
+                }
+                return;
+            }
+        };
+        if !text.trim().is_empty() && *in_code != Some(is_code) {
+            *pieces += 1;
+            *in_code = Some(is_code);
         }
     }
+    let mut pieces = 0;
+    count(link, &mut pieces, &mut None);
+    pieces
 }
 
 /// Whether the code block that starts at byte `start` of `markdown` is fenced, by backticks or
@@ -518,9 +615,38 @@ fn after_tag(tag: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::{
-        CodeBlockSource, code_blocks, literal_markdown, parse, prepare,
+        CodeBlockSource, code_blocks, literal_markdown, parse, prepare, tab_stops,
         without_trailing_line_endings,
     };
+
+    #[test]
+    fn tab_stops_are_counted_as_the_toolkit_draws_them() {
+        const MANY: usize = usize::MAX;
+        for (text, expected) in [
+            (
+                "[a **b** c](u) and [d](v)",
+                vec![(Some("[a **b** c](u)"), 1..=1), (Some("[d](v)"), 1..=1)],
+            ),
+            ("[a `b` c](u)", vec![(Some("[a `b` c](u)"), 3..=MANY)]),
+            ("`a` [b](u)", vec![(Some("[b](u)"), 1..=MANY)]),
+            (
+                "[![a](p)](u) [![a](p) b](u)",
+                vec![(Some("[![a](p) b](u)"), 1..=MANY)],
+            ),
+            ("```\na\n```\n\n    b", vec![(Some("```\na\n```"), 1..=1)]),
+            ("<div><a href=\"u\">a</a></div>", vec![(None, 0..=MANY)]),
+            (
+                "[^n]: [a](u)\n\nb[^n]",
+                vec![(Some("[^n]"), 1..=1), (None, 0..=MANY)],
+            ),
+        ] {
+            let found: Vec<_> = tab_stops(text)
+                .into_iter()
+                .map(|stops| (stops.source.map(|source| &text[source]), stops.count))
+                .collect();
+            assert_eq!(found, expected, "{text:?}");
+        }
+    }
 
     #[test]
     fn a_tag_shown_as_written_is_escaped_into_text_and_formatting_is_left_alone() {

@@ -18,6 +18,7 @@ use adamantine_gui::chat_view::{
     thought_chevron_selector, timestamp_selector,
 };
 use adamantine_gui::copy_feedback::SHOWN_CODE_COPY_SELECTOR;
+use adamantine_gui::keyboard::PANE_FOCUS_KEYS;
 use adamantine_gui::settings_modal::SHOW_THINKING_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use adamantine_storage::db::{Database, SessionChanges, Under};
@@ -1313,6 +1314,88 @@ async fn tab_scrolls_a_long_reply_just_so_far_that_its_link_is_in_view(cx: &mut 
             Some(format!("https://example.com/{link}"))
         );
     }
+}
+
+/// Opens a chat of one reply that has `blocks` further apart than fits in the list, and focuses it.
+fn open_reply_of(cx: &mut TestAppContext, blocks: &[&str]) -> VisualTestContext {
+    let apart = format!("\n\n{}", "Line\n\n".repeat(80));
+    let messages = [(Role::Assistant, blocks.join(&apart))];
+    let messages = messages
+        .each_ref()
+        .map(|(role, text)| (*role, text.as_str()));
+    let (_view, mut visual, _) = open_chat(cx, "http://127.0.0.1:9/v1", &messages);
+    focus_message(&mut visual, 0);
+    visual
+}
+
+#[gpui::test]
+async fn tab_shows_each_part_of_a_link_with_code_in_its_text(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let link = "[see `x` now](https://example.com/2)";
+    let mut visual = open_reply_of(cx, &["[site](https://example.com/1)", link]);
+    let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+    press_until_focused(&mut visual, "tab", "site");
+
+    for part in ["see ", "x", " now"] {
+        keys(&mut visual, "tab");
+        assert_eq!(focused_name(&mut visual).as_deref(), Some(part));
+        // It is the last line of the message.
+        let text = bounds_of(&mut visual, leak(body_selector(0)));
+        assert!(
+            text.bottom() <= list.bottom(),
+            "{part:?}: {text:?} in {list:?}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn tab_shows_a_link_after_a_picture_that_is_one(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let picture = "[![Logo](https://example.invalid/logo.png)](https://example.com/1)";
+    let mut visual = open_reply_of(cx, &[picture, "[end](https://example.com/2)"]);
+    let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+
+    press_until_focused(&mut visual, "tab", "end");
+
+    let text = bounds_of(&mut visual, leak(body_selector(0)));
+    assert!(text.bottom() <= list.bottom(), "{text:?} in {list:?}");
+}
+
+const FOOTNOTES: [&str; 4] = [
+    "One[^1].",
+    "Two[^2].",
+    "Three[^3].",
+    "[^1]: A.\n\n[^2]: B.\n\n[^3]: C.",
+];
+
+#[gpui::test]
+async fn tab_shows_the_mark_of_a_footnote(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let mut visual = open_reply_of(cx, &FOOTNOTES);
+    let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+
+    press_until_focused(&mut visual, "tab", "1");
+    let mut last = bounds_of(&mut visual, leak(body_selector(0))).top();
+    for mark in ["2", "3"] {
+        keys(&mut visual, "tab");
+        assert_eq!(focused_name(&mut visual).as_deref(), Some(mark));
+        let top = bounds_of(&mut visual, leak(body_selector(0))).top();
+        assert!(top < last - list.size.height, "{mark} is shown");
+        last = top;
+    }
+}
+
+#[gpui::test]
+async fn tab_leaves_the_link_back_of_a_footnote_in_view(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let mut visual = open_reply_of(cx, &FOOTNOTES);
+    keys(&mut visual, PANE_FOCUS_KEYS[2]);
+    wheel(&mut visual, -10_000.);
+    let end = bounds_of(&mut visual, leak(body_selector(0)));
+
+    press_until_focused(&mut visual, "shift-tab", "↩");
+
+    assert_eq!(bounds_of(&mut visual, leak(body_selector(0))), end);
 }
 
 #[gpui::test]

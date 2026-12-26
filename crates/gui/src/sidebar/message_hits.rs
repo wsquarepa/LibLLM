@@ -439,6 +439,14 @@ impl Sidebar {
         cx.notify();
     }
 
+    /// Drops the line asking to end the edit first, once none is open.
+    pub(crate) fn edit_ended(&mut self, cx: &mut Context<Self>) {
+        if self.messages.unopened == Some(UnopenedHit::EditOpen) {
+            self.messages.unopened = None;
+            cx.notify();
+        }
+    }
+
     /// The line saying why the hit chosen last did not open, until the next results replace the
     /// group or a hit chosen since is revealed.
     pub fn unopened_hit_line(&self) -> Option<&'static str> {

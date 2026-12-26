@@ -12,7 +12,7 @@ use adamantine_core::regex_rules::Target as RuleTarget;
 use adamantine_core::session::{Message, Role, Session, generate_session_id};
 use adamantine_gui::app_view::{AppView, FEEDBACK_DETAILS_SELECTOR, FEEDBACK_REPORT_SELECTOR};
 use adamantine_gui::chat_view::{
-    MESSAGE_LIST_SELECTOR, RETRY_SELECTOR, STOP_SELECTOR, message_selector,
+    MESSAGE_LIST_SELECTOR, RETRY_SELECTOR, SEND_SELECTOR, STOP_SELECTOR, message_selector,
     reasoning_toggle_selector, retry_row_selector,
 };
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
@@ -1621,6 +1621,31 @@ async fn a_hit_off_the_branch_while_the_reply_generates_says_to_wait_inline(
         None,
         "the results searched again once the reply ended replace the line"
     );
+}
+
+#[gpui::test]
+async fn the_line_asking_to_end_an_edit_goes_once_the_edit_is_sent(cx: &mut TestAppContext) {
+    let runtime = Runtime::new().expect("test runtime starts");
+    let stream = ScriptedStream::start(&runtime, vec![phase(&["Half of", " an answer"])]);
+    let _data_dir = isolated_data_dir();
+    let (startup, _) = seeded_sessions(vec![("Crossroads", branched_session())]);
+    let (view, mut visual) = open_chatting(cx, &stream.api_url, startup);
+    focus_message(&mut visual, 0);
+    keys(&mut visual, "e");
+    visual.simulate_input(" again");
+    search(&mut visual, "lighthouse");
+    keys(&mut visual, "down");
+    activate_focused(&mut visual);
+    assert_eq!(
+        unopened_hit_line(&view, &visual),
+        Some("Save or cancel the edit first")
+    );
+
+    click(&mut visual, SEND_SELECTOR);
+    wait_for_draft(&view, &mut visual, "Half of an answer");
+    settle_stored_work(&mut visual);
+
+    assert_eq!(unopened_hit_line(&view, &visual), None);
 }
 
 /// A group of Ada and Bob in the middle of a round, with Ada's reply "A1" streaming, and a former

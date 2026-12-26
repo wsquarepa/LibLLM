@@ -877,7 +877,7 @@ async fn a_persona_file_whose_stem_is_blank_is_refused_on_its_row(cx: &mut TestA
     let RowState::Unreadable(reason) = &row.state else {
         panic!("the row is refused: {row:?}");
     };
-    assert_eq!(reason, "the Persona name is empty");
+    assert_eq!(reason, "The Persona name is empty");
 }
 
 #[gpui::test]
@@ -1144,6 +1144,7 @@ async fn a_row_that_fails_to_store_shows_why_and_the_others_are_stored(cx: &mut 
         panic!("the first row fails: {:?}", rows[0]);
     };
     assert!(reason.contains("Grace Hopper"), "{reason}");
+    assert!(reason.starts_with(char::is_uppercase), "{reason}");
     assert_eq!(rows[1].state, RowState::Imported);
     assert_eq!(
         stored_character_names(),

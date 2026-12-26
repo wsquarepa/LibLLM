@@ -20,7 +20,7 @@ use adamantine_app::import::{
 use adamantine_backup::snapshot::Snapshot;
 use adamantine_core::character::CharacterError;
 use adamantine_core::preset::PresetKind;
-use adamantine_core::text::error_chain;
+use adamantine_core::text::{error_chain, sentence_case};
 use adamantine_storage::ObjectKind;
 use gpui::{
     App, Context, EventEmitter, FocusHandle, Focusable, ScrollHandle, SharedString, Subscription,
@@ -265,8 +265,9 @@ struct Unreadable {
 }
 
 impl Unreadable {
-    /// A reason that the row says whole.
+    /// A reason that the row says whole, as a sentence.
     fn plain(said: String) -> Self {
+        let said = sentence_case(&said);
         Self {
             report: said.clone(),
             said,
@@ -983,7 +984,7 @@ impl ImportView {
         };
         *shown = match outcome {
             Ok(()) => Outcome::Imported,
-            Err(error) => Outcome::Failed(error_chain(&error)),
+            Err(error) => Outcome::Failed(sentence_case(&error_chain(&error))),
         };
         cx.notify();
     }
@@ -998,7 +999,7 @@ impl ImportView {
     ) {
         let reason = unreached.map_or_else(
             || "The import stopped before this item.".to_owned(),
-            |error| error_chain(&error),
+            |error| sentence_case(&error_chain(&error)),
         );
         for row in &mut self.rows {
             match &mut row.state {

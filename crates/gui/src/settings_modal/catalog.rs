@@ -4,6 +4,7 @@ use adamantine_app::chat::failure::UrlSetting;
 use adamantine_app::settings::{NumberSetting, PromptKind};
 use adamantine_core::config::AuthKind;
 use adamantine_core::preset::PresetKind;
+use adamantine_core::text::sentence_case;
 use gpui::SharedString;
 
 use super::field::Field;
@@ -69,17 +70,6 @@ impl Section {
             Section::About => "about",
         }
     }
-}
-
-/// `text` with its first letter in upper case.
-pub(super) fn sentence_case(text: &str) -> String {
-    let mut letters = text.chars();
-    letters
-        .next()
-        .into_iter()
-        .flat_map(char::to_uppercase)
-        .chain(letters)
-        .collect()
 }
 
 /// The heading over the authentication rows, which also names their select, titled "Method".

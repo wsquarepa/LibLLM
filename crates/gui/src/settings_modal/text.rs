@@ -6,6 +6,7 @@ use adamantine_app::settings::{
 };
 use adamantine_core::config::{AuthKind, ChatWidth, ServerTemplateMatch, ThemeChoice};
 use adamantine_core::preset::PresetKind;
+use adamantine_core::text::sentence_case;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement as _, Pixels, SharedString,
     Styled, Subscription, Window, px,
@@ -13,7 +14,6 @@ use gpui::{
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use uuid::Uuid;
 
-use super::catalog::sentence_case;
 use super::field::Field;
 use super::rows::CONTROL_HEIGHT;
 use super::{Row, SUMMARY_API_URL_SELECTOR, SettingsModal, number_selector, prompt_selector};

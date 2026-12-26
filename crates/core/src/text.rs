@@ -18,6 +18,17 @@ pub fn error_chain(error: &dyn Error) -> String {
     message
 }
 
+/// `text` with its first letter in upper case.
+pub fn sentence_case(text: &str) -> String {
+    let mut letters = text.chars();
+    letters
+        .next()
+        .into_iter()
+        .flat_map(char::to_uppercase)
+        .chain(letters)
+        .collect()
+}
+
 /// A size in bytes as "512 B", "1.5 KB" or "2.0 MB", in powers of 1024.
 pub fn format_size(bytes: u64) -> String {
     if bytes >= MIB {

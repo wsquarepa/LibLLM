@@ -177,26 +177,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_web_page_in_place_of_the_models_is_said_to_be_no_list_of_models() {
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/v1/models"))
-            .respond_with(ResponseTemplate::new(200).set_body_string("<!doctype html>"))
-            .mount(&server)
-            .await;
+    async fn an_answer_that_names_no_model_is_said_to_be_unreadable() {
+        for body in ["<!doctype html>", r#"{"data":[]}"#] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/v1/models"))
+                .respond_with(ResponseTemplate::new(200).set_body_string(body))
+                .mount(&server)
+                .await;
 
-        let report = test_connection(&client(&server, Auth::None)).await;
+            let report = test_connection(&client(&server, Auth::None)).await;
 
-        assert!(
-            matches!(
-                &report,
-                ConnectionReport::Failed {
-                    kind: FailureKind::Unreadable,
-                    ..
-                }
-            ),
-            "{report:?}"
-        );
+            assert!(
+                matches!(
+                    &report,
+                    ConnectionReport::Failed {
+                        kind: FailureKind::Unreadable,
+                        ..
+                    }
+                ),
+                "{body}: {report:?}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -214,7 +216,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_server_that_never_answers_is_said_to_be_too_slow() {
+    async fn a_server_that_never_answers_is_said_to_give_no_answer() {
         // Its connections wait in the backlog, unanswered.
         let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
         let address = silent.local_addr().expect("its address");

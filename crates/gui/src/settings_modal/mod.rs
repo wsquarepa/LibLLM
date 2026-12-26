@@ -369,7 +369,7 @@ fn test_failure_text(kind: &FailureKind) -> String {
         FailureKind::NotAnAddress => "The API URL is not a whole http or https address",
         FailureKind::NothingListening => "Could not connect: nothing is running at this address",
         FailureKind::NotSecure => "Could not make a secure connection",
-        FailureKind::NoAnswer => "The server did not answer",
+        FailureKind::NoAnswer => "Could not reach the server: no answer",
         FailureKind::Refused { status, said } if said.is_empty() => {
             return format!("The server answered {status}");
         }
@@ -378,7 +378,7 @@ fn test_failure_text(kind: &FailureKind) -> String {
         }
         FailureKind::ServerError { .. } => "The server stopped with an error",
         FailureKind::ConnectionLost => "The connection was lost",
-        FailureKind::Unreadable => "The server's answer is not a list of models",
+        FailureKind::Unreadable => "The server's answer does not name a model",
     };
     sentence.to_owned()
 }

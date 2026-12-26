@@ -1606,7 +1606,7 @@ async fn files_no_importer_reads_attach_wherever_they_are_dropped_and_any_other_
     let rows = import_rows(&view, &mut visual);
     assert!(
         matches!(&rows[0].state, RowState::Unreadable(reason)
-            if reason.starts_with("unsupported file extension")),
+            if reason.starts_with("Unsupported file extension")),
         "the table is listed with the reason it cannot be stored: {:?}",
         rows[0].state
     );

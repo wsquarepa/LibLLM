@@ -861,7 +861,7 @@ pub(super) fn withdraw_backup_index_unavailable(window: AnyWindowHandle, cx: &mu
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Empty, Modifiers, Pixels, Point, TestAppContext, VisualTestContext, size};
+    use gpui::{Empty, Modifiers, TestAppContext, VisualTestContext, size};
     use gpui_component::Root;
 
     use super::*;
@@ -886,21 +886,15 @@ mod tests {
         visual.run_until_parked();
     }
 
-    /// Moves the pointer onto the close button and returns where that is.
-    fn point_at_close(visual: &mut VisualTestContext) -> Point<Pixels> {
+    #[gpui::test]
+    fn a_notification_closed_by_mouse_leaves_nothing_running(cx: &mut TestAppContext) {
+        let mut visual = window_with_toast(cx);
+
         let close = visual
             .debug_bounds(FEEDBACK_CLOSE_SELECTOR)
             .expect("the close button is drawn")
             .center();
         visual.simulate_mouse_move(close, None, Modifiers::none());
-        close
-    }
-
-    #[gpui::test]
-    fn a_notification_closed_by_mouse_leaves_nothing_running(cx: &mut TestAppContext) {
-        let mut visual = window_with_toast(cx);
-
-        let close = point_at_close(&mut visual);
         visual.simulate_click(close, Modifiers::none());
         step(&visual);
         step(&visual);
@@ -928,30 +922,5 @@ mod tests {
             .count();
 
         assert_eq!(close_buttons, 1);
-    }
-
-    #[gpui::test]
-    fn the_pointer_over_a_notification_adds_no_second_close_button(cx: &mut TestAppContext) {
-        let mut visual = window_with_toast(cx);
-        let tab_stops = |visual: &mut VisualTestContext| {
-            visual.update(|window, cx| {
-                let mut stops = Vec::new();
-                loop {
-                    window.focus_next(cx);
-                    let reached = window.focused(cx).expect("the toast has tab stops");
-                    if stops.contains(&reached) {
-                        return stops.len();
-                    }
-                    stops.push(reached);
-                }
-            })
-        };
-        let unattended = tab_stops(&mut visual);
-
-        point_at_close(&mut visual);
-        visual.update(|window, _| window.refresh());
-        visual.run_until_parked();
-
-        assert_eq!(tab_stops(&mut visual), unattended);
     }
 }

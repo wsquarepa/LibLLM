@@ -82,6 +82,7 @@ use self::theme_list::ThemeRequest;
 use self::turn_prompt_preview::{PreviewWanted, TurnPromptPreviewPane};
 use self::world_book_editor::WorldBookEditor;
 use crate::copy_feedback::Confirmation;
+pub use crate::detail_panel::DETAIL_SCROLLED_SELECTOR;
 use crate::detail_panel::{self, CopiedBlock};
 use crate::dialog_controls::{
     DIALOG_BORDER, back_button, breadcrumb, close_button, dialog_size, header_bar, inner_corner,

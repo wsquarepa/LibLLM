@@ -15,7 +15,7 @@ use adamantine_gui::copy_feedback::{
 };
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::{
-    DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR,
+    DETAIL_SCROLLED_SELECTOR, DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR,
     FIRST_MESSAGE_SELECTOR as LIBRARY_FIRST_MESSAGE_SELECTOR,
 };
 use gpui::{
@@ -183,22 +183,22 @@ async fn tab_scrolls_a_detail_panel_to_the_copy_or_link_it_reaches(cx: &mut Test
     let _data_dir = isolated_data_dir();
     let startup = library_with_first_message(&far_apart());
     let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
-    let panel = bounds_of(&mut visual, LIBRARY_DETAIL_SELECTOR);
+    let view = bounds_of(&mut visual, DETAIL_SCROLLED_SELECTOR);
 
     press_until_focused(&mut visual, "tab", "Copy sh code");
     keys(&mut visual, "tab");
     let copy = bounds_of(&mut visual, SHOWN_CODE_COPY_SELECTOR);
     assert!(
-        copy.top() >= panel.top() && copy.bottom() <= panel.bottom(),
-        "{copy:?} in {panel:?}"
+        copy.top() >= view.top() && copy.bottom() <= view.bottom(),
+        "{copy:?} in {view:?}"
     );
 
     press_until_focused(&mut visual, "tab", "link");
     // The link is the last line of the message.
     let message = bounds_of(&mut visual, LIBRARY_FIRST_MESSAGE_SELECTOR);
     assert!(
-        message.bottom() <= panel.bottom() && message.bottom() > panel.top(),
-        "{message:?} in {panel:?}"
+        message.bottom() <= view.bottom() && message.bottom() > view.top(),
+        "{message:?} in {view:?}"
     );
 }
 

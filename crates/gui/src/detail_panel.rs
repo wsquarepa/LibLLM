@@ -20,6 +20,9 @@ use crate::portrait::{Face, face_tile};
 use crate::theme;
 use crate::theme::type_scale::{HEADING_SIZE, SECTION_LABEL_SIZE, SUPPORTING_SIZE};
 
+/// The part of a panel that scrolls, above its actions.
+pub const DETAIL_SCROLLED_SELECTOR: &str = "detail-scrolled";
+
 const PADDING: Pixels = px(16.);
 const GAP: Pixels = px(10.);
 const FOOTER_GAP: Pixels = px(8.);
@@ -121,7 +124,9 @@ impl RenderOnce for Scrolled {
             .read(cx)
             .clone();
         let contents = v_flex().p(PADDING).gap(GAP).children(self.contents);
-        let page = page(self.id, &scroll, contents).w_full();
+        let page = page(self.id, &scroll, contents)
+            .debug_selector(|| DETAIL_SCROLLED_SELECTOR.to_owned())
+            .w_full();
         let view = scroll.clone();
         reveals_links(
             page,

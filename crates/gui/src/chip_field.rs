@@ -32,9 +32,6 @@ struct Chip {
 }
 
 pub(crate) struct ChipField {
-    /// What one chip is, as in "Key": a chip announces "Key pier, remove with Delete", and only
-    /// "Key pier" while the field is disabled.
-    noun: &'static str,
     label: &'static str,
     selectors: ChipSelectors,
     chips: Vec<Chip>,
@@ -48,7 +45,6 @@ impl EventEmitter<ChipsChanged> for ChipField {}
 
 impl ChipField {
     pub(crate) fn new(
-        noun: &'static str,
         label: &'static str,
         selectors: ChipSelectors,
         window: &mut Window,
@@ -65,7 +61,6 @@ impl ChipField {
             },
         );
         Self {
-            noun,
             label,
             selectors,
             chips: Vec::new(),
@@ -112,8 +107,10 @@ impl ChipField {
             .collect()
     }
 
+    /// A chip announces "Key pier, remove with Delete", and only "Key pier" while the field is
+    /// disabled.
     fn chip_label(&self, chip: &Chip) -> String {
-        let name = format!("{} {}", self.noun, chip.text);
+        let name = format!("Key {}", chip.text);
         if self.disabled {
             name
         } else {
@@ -194,11 +191,7 @@ impl ChipField {
                     .tab_stop(false)
                     .disabled(self.disabled)
                     .tooltip(REMOVE)
-                    .accessibility_label(SharedString::from(format!(
-                        "Remove {} {}",
-                        self.noun.to_lowercase(),
-                        chip.text
-                    )))
+                    .accessibility_label(SharedString::from(format!("Remove key {}", chip.text)))
                     .on_click(cx.listener(move |field, _, window, cx| {
                         field.remove(index, window, cx);
                     })),

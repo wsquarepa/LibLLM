@@ -94,8 +94,8 @@ impl EntryForm {
         let (keys, secondary) = key_selectors();
         Self {
             title: cx.new(|cx| InputState::new(window, cx)),
-            keys: cx.new(|cx| ChipField::new("Key", "Keys", keys, window, cx)),
-            secondary: cx.new(|cx| ChipField::new("Key", "Secondary keys", secondary, window, cx)),
+            keys: cx.new(|cx| ChipField::new("Keys", keys, window, cx)),
+            secondary: cx.new(|cx| ChipField::new("Secondary keys", secondary, window, cx)),
             content: cx
                 .new(|cx| LongTextField::new("", "Content", CONTENT_SELECTORS, None, window, cx)),
             depth: cx.new(|cx| InputState::new(window, cx)),

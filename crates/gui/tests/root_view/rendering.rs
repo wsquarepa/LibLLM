@@ -1361,6 +1361,31 @@ async fn tab_shows_a_link_after_a_picture_that_is_one(cx: &mut TestAppContext) {
     assert!(text.bottom() <= list.bottom(), "{text:?} in {list:?}");
 }
 
+#[gpui::test]
+async fn tab_shows_each_line_of_a_link_with_a_line_break_in_a_message_with_a_footnote(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let link = "[two\nlines](https://example.com/1)";
+    let end = "[end](https://example.com/2)[^1]";
+    let mut visual = open_reply_of(cx, &[link, end, "[^1]: A."]);
+    let start = bounds_of(&mut visual, leak(body_selector(0)));
+    press_until_focused(&mut visual, "tab", "two");
+
+    keys(&mut visual, "tab");
+    assert_eq!(focused_name(&mut visual).as_deref(), Some("lines"));
+    assert_eq!(bounds_of(&mut visual, leak(body_selector(0))), start);
+
+    keys(&mut visual, "tab");
+    assert_eq!(focused_name(&mut visual).as_deref(), Some("end"));
+    let list = bounds_of(&mut visual, MESSAGE_LIST_SELECTOR);
+    let moved = start.top() - bounds_of(&mut visual, leak(body_selector(0))).top();
+    assert!(
+        moved > list.size.height && moved < start.size.height * 0.6,
+        "the list moved by {moved:?} of {start:?}"
+    );
+}
+
 const FOOTNOTES: [&str; 4] = [
     "One[^1].",
     "Two[^2].",

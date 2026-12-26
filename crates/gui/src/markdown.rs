@@ -198,7 +198,8 @@ pub(crate) fn tab_stops(markdown: &str) -> Vec<TabStops> {
 
 /// Collects the Tab stops of `node`. For one within a line of text, `in_pieces` tells whether the
 /// toolkit draws that text in pieces, with a Tab stop for each piece of a link: one starts at each
-/// new line, and where words turn into code. Any other text has one for each link.
+/// new line, and where words turn into code. In any other text a link has one for each line that it
+/// has in `markdown`.
 fn collect_tab_stops(
     markdown: &str,
     node: &Node,
@@ -211,7 +212,7 @@ fn collect_tab_stops(
             let most = if in_pieces == Some(true) {
                 usize::MAX
             } else {
-                1
+                least
             };
             // The toolkit lets no key reach a link that is only a picture.
             (least > 0).then_some(least..=most)
@@ -267,14 +268,15 @@ fn holds(node: &Node, is_it: &dyn Fn(&Node) -> bool) -> bool {
     is_it(node) || (node.children().into_iter().flatten()).any(|child| holds(child, is_it))
 }
 
-/// How many pieces the text of `link` is drawn in at least, which is when it is all on one line.
+/// How many pieces the text of `link` is drawn in at least, which is when none of its lines is
+/// wrapped.
 fn least_pieces(link: &Node) -> usize {
     /// Counts on from `pieces`. `in_code` tells of the last one, unless it has ended.
     fn count(node: &Node, pieces: &mut usize, in_code: &mut Option<bool>) {
         let (text, is_code) = match node {
             Node::Text(text) => (&text.value, false),
             Node::InlineCode(code) => (&code.value, true),
-            Node::Image(_) | Node::ImageReference(_) => {
+            Node::Image(_) | Node::ImageReference(_) | Node::Break(_) => {
                 *in_code = None;
                 return;
             }

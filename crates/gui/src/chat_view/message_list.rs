@@ -740,8 +740,8 @@ pub(super) fn height_of(
 
 /// A part of the message list that records where it is painted, and keeps what is in it from
 /// scrolling the list: the list would lay its rows out twice in one frame, which the accessibility
-/// tree does not allow. It paints nothing where the list is covered, because the toolkit scrolls to
-/// a control only when that lies where nothing is painted.
+/// tree does not allow. It paints nothing where the list is covered, because the toolkit
+/// scrolls to a control only when that is clipped to the view that is told to it.
 struct Watched {
     element: AnyElement,
     painted: Painted,

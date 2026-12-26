@@ -11,11 +11,13 @@ use adamantine_core::session::{Message, Role};
 use adamantine_gui::app_view::AppView;
 use adamantine_gui::chat_view::{
     DRAFT_BODY_SELECTOR, DRAFT_REASONING_BODY_SELECTOR, DRAFT_REASONING_TOGGLE_SELECTOR,
-    MESSAGE_COLUMN_SELECTOR, MESSAGE_LIST_SELECTOR, STOP_SELECTOR, author_selector, body_selector,
-    copy_selector, display_rules_badge_selector, previous_selector, raw_selector,
-    raw_toggle_selector, reasoning_body_selector, reasoning_toggle_selector, retry_row_selector,
-    thought_brain_selector, thought_chevron_selector, timestamp_selector,
+    MESSAGE_COLUMN_SELECTOR, MESSAGE_LIST_SELECTOR, STOP_SELECTOR, UNANSWERED_SELECTOR,
+    WRITING_STATUS_SELECTOR, author_selector, body_selector, copy_selector,
+    display_rules_badge_selector, previous_selector, raw_selector, raw_toggle_selector,
+    reasoning_body_selector, reasoning_toggle_selector, retry_row_selector, thought_brain_selector,
+    thought_chevron_selector, timestamp_selector,
 };
+use adamantine_gui::copy_feedback::SHOWN_CODE_COPY_SELECTOR;
 use adamantine_gui::settings_modal::SHOW_THINKING_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use adamantine_storage::db::{Database, SessionChanges, Under};
@@ -1311,6 +1313,64 @@ async fn tab_scrolls_a_long_reply_just_so_far_that_its_link_is_in_view(cx: &mut 
             Some(format!("https://example.com/{link}"))
         );
     }
+}
+
+#[gpui::test]
+async fn tab_shows_a_link_or_copy_clear_of_the_line_that_there_is_no_reply(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let line = "Line\n\n";
+    let text = format!(
+        "{}[link](https://example.com)\n\n```sh\ncode\n```\n\n{}",
+        line.repeat(80),
+        line.repeat(80)
+    );
+    let (_view, mut visual, _) = open_chat(cx, "http://127.0.0.1:9/v1", &[(Role::User, &text)]);
+    focus_message(&mut visual, 0);
+    let covers = bounds_of(&mut visual, UNANSWERED_SELECTOR);
+
+    press_until_focused(&mut visual, "tab", "Copy sh code");
+    let copy = bounds_of(&mut visual, SHOWN_CODE_COPY_SELECTOR);
+    assert!(copy.bottom() <= covers.top(), "{copy:?} over {covers:?}");
+
+    // Under the line, and yet in the list.
+    keys(&mut visual, "shift-tab");
+    wheel(&mut visual, 30.);
+    keys(&mut visual, "tab");
+    let copy = bounds_of(&mut visual, SHOWN_CODE_COPY_SELECTOR);
+    assert!(copy.bottom() <= covers.top(), "{copy:?} over {covers:?}");
+}
+
+#[gpui::test]
+async fn tab_shows_a_link_clear_of_the_status_of_a_reply_still_being_written(
+    cx: &mut TestAppContext,
+) {
+    const COUNT: usize = 161;
+    let runtime = Runtime::new().expect("test runtime starts");
+    let line = "Line\n\n".repeat(COUNT / 2);
+    let text = format!("{line}[link](https://example.com)\n\n{line}")
+        .trim_end()
+        .to_owned();
+    let stream = ScriptedStream::start(&runtime, vec![phase(&[&text]), phase(&[" The end."])]);
+    cx.executor().allow_parking();
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
+    type_message(&mut visual, "Go");
+    press_enter(&mut visual);
+    wait_for_draft(&view, &mut visual, &text);
+    focus_message(&mut visual, 1);
+    let covers = bounds_of(&mut visual, WRITING_STATUS_SELECTOR);
+
+    press_until_focused(&mut visual, "tab", "link");
+
+    let body = bounds_of(&mut visual, DRAFT_BODY_SELECTOR);
+    let link = body.top() + body.size.height * ((COUNT / 2 + 1) as f32 / COUNT as f32);
+    assert!(link <= covers.top() + px(8.), "{link:?} over {covers:?}");
+    assert!(link > covers.top() - px(60.), "{link:?} over {covers:?}");
+    stream.release();
+    stream.release();
+    wait_for_idle_chat(&view, &mut visual);
 }
 
 #[gpui::test]

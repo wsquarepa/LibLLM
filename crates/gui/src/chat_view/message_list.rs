@@ -12,10 +12,10 @@ use std::rc::Rc;
 use adamantine_core::config::ChatWidth;
 use adamantine_core::session::{NodeId, Role};
 use gpui::{
-    AnyElement, App, Bounds, Context, Element, ElementId, FocusHandle, GlobalElementId,
-    InspectorElementId, InteractiveElement, IntoElement, LayoutId, ListAlignment, ListOffset,
-    ListState, ParentElement as _, Pixels, Point, SharedString, Size, Styled as _, Window, div,
-    point, px, size,
+    AnyElement, App, Bounds, ContentMask, Context, Element, ElementId, FocusHandle,
+    GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, LayoutId, ListAlignment,
+    ListOffset, ListState, ParentElement as _, Pixels, Point, SharedString, Size, Styled as _,
+    Window, div, point, px, size,
 };
 use gpui_base::{Scrollbar, ScrollbarAxis, ScrollbarHandle, TextSelection};
 use gpui_component::{ActiveTheme as _, WindowExt as _, v_flex};
@@ -146,6 +146,15 @@ pub(super) struct MessageList {
     look: Option<Look>,
     /// What Tab reached since the last frame, for the next one to show.
     reached: Reached,
+    /// How much of the rows' room is covered at its end by the lines and the question that float
+    /// over the composer now.
+    covered: Rc<Cell<Pixels>>,
+}
+
+/// `view`, the room of the rows, without the last `covered` of it.
+fn without_covered(mut view: Bounds<Pixels>, covered: Pixels) -> Bounds<Pixels> {
+    view.size.height = (view.size.height - covered).max(px(0.));
+    view
 }
 
 /// From where to where down the window something was painted that Tab reached, if anything.
@@ -165,11 +174,12 @@ const ROOM_TO_SCROLL: Pixels = px(500_000.);
 struct ReachedInList {
     state: ListState,
     reached: Reached,
+    covered: Rc<Cell<Pixels>>,
 }
 
 impl ScrollbarHandle for ReachedInList {
     fn viewport_bounds(&self) -> Bounds<Pixels> {
-        self.state.viewport_bounds()
+        without_covered(self.state.viewport_bounds(), self.covered.get())
     }
 
     fn offset(&self) -> Point<Pixels> {
@@ -214,6 +224,7 @@ impl MessageList {
             hints_due: true,
             look: None,
             reached: Rc::default(),
+            covered: Rc::default(),
         }
     }
 
@@ -223,6 +234,7 @@ impl MessageList {
         let controls = ReachedInList {
             state: self.state.clone(),
             reached: self.reached.clone(),
+            covered: self.covered.clone(),
         };
         let area = Scrollbar::bind_scroll_parent(area, Rc::new(controls), ScrollbarAxis::Vertical);
         let reached = self.reached.clone();
@@ -260,6 +272,16 @@ impl MessageList {
     /// The part of `outer`, the message list with its focus ring, that its rows are drawn in.
     pub(super) fn viewport(&self, outer: Bounds<Pixels>) -> Bounds<Pixels> {
         outer.inset(self.ring)
+    }
+
+    /// The part of [`Self::viewport`] that nothing floats over.
+    pub(super) fn uncovered(&self, outer: Bounds<Pixels>) -> Bounds<Pixels> {
+        without_covered(self.viewport(outer), self.covered.get())
+    }
+
+    /// Notes that the last `height` of the message list with its focus ring is covered now.
+    pub(super) fn set_covered(&self, height: Pixels) {
+        self.covered.set((height - self.ring).max(px(0.)));
     }
 
     fn painted(&self, element: &Painted) -> Option<Bounds<Pixels>> {
@@ -506,6 +528,7 @@ impl ChatView {
             element: element.into_any_element(),
             painted: painted.clone(),
             frame: self.list.frame,
+            covered: self.list.covered.get(),
         }
     }
 
@@ -712,11 +735,13 @@ pub(super) fn height_of(
 
 /// A part of the message list that records where it is painted, and keeps what is in it from
 /// scrolling the list: the list would lay its rows out twice in one frame, which the accessibility
-/// tree does not allow.
+/// tree does not allow. It paints nothing where the list is covered, because the toolkit scrolls to
+/// a control only when that lies where nothing is painted.
 struct Watched {
     element: AnyElement,
     painted: Painted,
     frame: usize,
+    covered: Pixels,
 }
 
 impl Element for Watched {
@@ -765,7 +790,10 @@ impl Element for Watched {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.element.paint(window, cx);
+        let bounds = without_covered(window.content_mask().bounds, self.covered);
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            self.element.paint(window, cx);
+        });
     }
 }
 

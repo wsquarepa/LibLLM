@@ -159,7 +159,7 @@ impl ChatView {
         let (Some(reached), Some(list)) = (self.list.take_reached(), self.list_bounds) else {
             return;
         };
-        let view = self.list.viewport(list);
+        let view = self.list.uncovered(list);
         let mut rows = self.open.rows.iter();
         let row = rows.position(|row| row.focus.contains_focused(window, cx));
         let shown = row.and_then(|row| {

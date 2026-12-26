@@ -358,6 +358,16 @@ impl ChatView {
         } else {
             reach_of(lines)
         };
+        self.list.set_covered(if start {
+            px(0.)
+        } else if question.is_some() {
+            let most = list.map_or(Pixels::MAX, |list| {
+                list.size.height + reach - lines - note_room()
+            });
+            lines - reach + self.open.who_speaks_room.min(most)
+        } else {
+            lines - lines_reach
+        });
         let over_list = |line: Div, under: Pixels| {
             floating_layer()
                 .mb(under - lines_reach)

@@ -338,7 +338,7 @@ impl SettingsModal {
                 | Row::TestConnection
                 | Row::Number(NumberSetting::PerFileBytes | NumberSetting::PerMessageBytes)
                 | Row::BackUpNow
-                | Row::Prompt(PromptKind::Conversation)
+                | Row::Prompt(PromptKind::Session)
         );
         let description = (!description.is_empty() || reserves_status).then_some(description);
         let locked = self.locked_reason(row, cx);

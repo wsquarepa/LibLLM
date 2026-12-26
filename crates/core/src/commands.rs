@@ -7,7 +7,7 @@
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    NewChat,
+    OpenStartScreen,
     Retry,
     Continue,
     Macro,
@@ -44,7 +44,7 @@ pub const COMMANDS: &[CommandInfo] = &[
         description: "Continue the last reply",
     },
     CommandInfo {
-        action: Action::NewChat,
+        action: Action::OpenStartScreen,
         name: "/clear",
         aliases: &[],
         description: "Open the start screen",

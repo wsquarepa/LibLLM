@@ -28,7 +28,7 @@ pub(super) enum Does {
     /// Sends this text as a message, or as the new version of the message open in the composer.
     Send(String),
     RunMacro(String),
-    NewChat,
+    OpenStartScreen,
     Retry,
     Continue,
     NextRound,
@@ -148,7 +148,7 @@ impl ChatView {
                 Does::RunMacro(text.to_owned()),
                 self.holds_message(text, cx),
             ),
-            Action::NewChat => (Does::NewChat, self.saving()),
+            Action::OpenStartScreen => (Does::OpenStartScreen, self.saving()),
             Action::Retry => (
                 Does::Retry,
                 self.holds_request(cx).or_else(|| self.nothing_to_retry()),
@@ -278,9 +278,9 @@ impl ChatView {
                 self.send_message(body, mention, window, cx);
             }
             Does::RunMacro(invocation) => cx.emit(ChatViewEvent::RunMacro(invocation)),
-            Does::NewChat => {
+            Does::OpenStartScreen => {
                 self.take_command(window, cx);
-                cx.emit(ChatViewEvent::NewSession);
+                cx.emit(ChatViewEvent::OpenStartScreen);
             }
             Does::Retry => {
                 self.take_command(window, cx);
@@ -395,7 +395,7 @@ impl ChatView {
             Err(Blocked::Empty) => self.sending_hint("", cx),
             Err(blocked) => return blocked.hint(),
             Ok(Does::RunMacro(_)) => "to run the macro".into(),
-            Ok(Does::NewChat) => "to open the start screen".into(),
+            Ok(Does::OpenStartScreen) => "to open the start screen".into(),
             Ok(Does::Retry) => "to retry the reply".into(),
             Ok(Does::Continue) => "to continue the reply".into(),
             Ok(Does::NextRound) => "to start a new round".into(),

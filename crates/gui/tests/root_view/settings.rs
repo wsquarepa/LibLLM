@@ -186,7 +186,7 @@ const SECTION_ROWS: [(Section, &str, &[Row]); 6] = [
             Row::Number(NumberSetting::TriggerPercent),
             Row::Number(NumberSetting::KeptMessages),
             Row::SummaryApiUrl,
-            Row::Prompt(PromptKind::Conversation),
+            Row::Prompt(PromptKind::Session),
             Row::Number(NumberSetting::MaxConsecutiveReplies),
             Row::Prompt(PromptKind::SpeakerNudge),
         ],
@@ -2218,38 +2218,36 @@ async fn a_prompt_is_saved_on_leaving_expanded_and_reset_to_its_default(cx: &mut
 }
 
 #[gpui::test]
-async fn the_conversation_prompt_is_saved_reset_and_refused_when_blank(cx: &mut TestAppContext) {
+async fn the_session_prompt_is_saved_reset_and_refused_when_blank(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_settings(&mut visual);
     find_setting(&mut visual, "session summary prompt");
     activate_window(&mut visual);
 
-    click(&mut visual, prompt_selector(PromptKind::Conversation));
+    click(&mut visual, prompt_selector(PromptKind::Session));
     keys(&mut visual, "ctrl-a");
     type_text(&mut visual, "Be terse.");
     keys(&mut visual, filter_shortcut());
     assert_eq!(saved_config().summarization.prompt, "Be terse.");
 
-    click(&mut visual, prompt_selector(PromptKind::Conversation));
+    click(&mut visual, prompt_selector(PromptKind::Session));
     keys(&mut visual, "ctrl-a");
     keys(&mut visual, "backspace");
     keys(&mut visual, filter_shortcut());
-    let error = refusal(&view, &visual, Row::Prompt(PromptKind::Conversation))
-        .expect("the refusal is shown");
+    let error =
+        refusal(&view, &visual, Row::Prompt(PromptKind::Session)).expect("the refusal is shown");
     assert!(
         error.starts_with("Session summary prompt cannot be empty"),
         "{error}"
     );
-    let status = leak(settings_status_selector(Row::Prompt(
-        PromptKind::Conversation,
-    )));
+    let status = leak(settings_status_selector(Row::Prompt(PromptKind::Session)));
     assert!(rendered(&mut visual, status).is_some());
     assert_eq!(saved_config().summarization.prompt, "Be terse.");
 
     click(
         &mut visual,
-        leak(prompt_reset_selector(PromptKind::Conversation)),
+        leak(prompt_reset_selector(PromptKind::Session)),
     );
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     assert_eq!(
@@ -2257,7 +2255,7 @@ async fn the_conversation_prompt_is_saved_reset_and_refused_when_blank(cx: &mut 
         SummarizationConfig::default().prompt
     );
     assert_eq!(
-        refusal(&view, &visual, Row::Prompt(PromptKind::Conversation)),
+        refusal(&view, &visual, Row::Prompt(PromptKind::Session)),
         None
     );
     assert!(rendered(&mut visual, status).is_none());
@@ -2425,7 +2423,7 @@ async fn the_summary_url_and_prompt_set_in_settings_shape_the_next_summary_reque
     );
     find_setting(&mut visual, "session summary prompt");
     activate_window(&mut visual);
-    click(&mut visual, prompt_selector(PromptKind::Conversation));
+    click(&mut visual, prompt_selector(PromptKind::Session));
     keys(&mut visual, "ctrl-a");
     type_text(&mut visual, "Answer in haiku.");
     keys(&mut visual, "escape");

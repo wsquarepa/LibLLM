@@ -220,7 +220,7 @@ pub fn number_selector(number: NumberSetting) -> &'static str {
 pub fn prompt_selector(kind: PromptKind) -> &'static str {
     match kind {
         PromptKind::File => "settings-file-summary-prompt",
-        PromptKind::Conversation => "settings-conversation-summary-prompt",
+        PromptKind::Session => "settings-session-summary-prompt",
         PromptKind::SpeakerNudge => "settings-speaker-nudge",
     }
 }

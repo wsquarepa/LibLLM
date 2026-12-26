@@ -401,7 +401,7 @@ impl AppView {
                         view.export_conversation(id, RangeEnd::Message(node_id), format, cx);
                     }
                 }
-                ChatViewEvent::NewSession => view.open_start_screen(window, cx),
+                ChatViewEvent::OpenStartScreen => view.open_start_screen(window, cx),
                 ChatViewEvent::ChooseCharacter => view.open_new_chat(window, cx),
                 ChatViewEvent::TokenizerFailed => view.reprobe_backend(window, cx),
                 ChatViewEvent::PromptChanged => view.refresh_turn_prompt_previews(cx),
@@ -569,7 +569,7 @@ impl AppView {
 
     fn sidebar_event(&mut self, event: SidebarEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            SidebarEvent::NewChat => self.open_start_screen(window, cx),
+            SidebarEvent::OpenStartScreen => self.open_start_screen(window, cx),
             SidebarEvent::OpenLibrary => self.open_library(|_, _, _| {}, cx),
             SidebarEvent::OpenSettings => {
                 self.open_settings(Section::General, window, cx);

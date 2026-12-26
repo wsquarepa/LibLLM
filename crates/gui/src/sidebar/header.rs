@@ -47,7 +47,7 @@ impl Sidebar {
         let new_chat = icon_button("new-chat", IconName::Plus, "New session")
             .tooltip("New session")
             .primary()
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::NewChat)));
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::OpenStartScreen)));
         h_flex()
             .flex_wrap()
             .flex_shrink_0()

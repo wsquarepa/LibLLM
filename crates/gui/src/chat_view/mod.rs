@@ -490,7 +490,7 @@ pub enum ChatViewEvent {
     /// stores it, tells the chat what came of it, and shows the session again.
     Save(Save),
     /// `/clear` returns to the start screen.
-    NewSession,
+    OpenStartScreen,
     /// Open the wizard from the start screen.
     ChooseCharacter,
     /// The composer submitted a Macro invocation for the owner to expand.

@@ -118,8 +118,7 @@ fn matches_search(name: &str, query: &str) -> bool {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SidebarEvent {
-    /// Open the start screen.
-    NewChat,
+    OpenStartScreen,
     OpenLibrary,
     Open(String),
     Rename {
@@ -662,7 +661,7 @@ impl Render for Sidebar {
             .on_action(cx.listener(|sidebar, _: &NextItem, window, cx| {
                 sidebar.move_selection(CursorDirection::Next, window, cx);
             }))
-            .on_action(cx.listener(|_, _: &NewItem, _, cx| cx.emit(SidebarEvent::NewChat)))
+            .on_action(cx.listener(|_, _: &NewItem, _, cx| cx.emit(SidebarEvent::OpenStartScreen)))
             .bg(cx.theme().sidebar)
             .text_color(cx.theme().sidebar_foreground)
             .track_focus(&self.focus_handle)

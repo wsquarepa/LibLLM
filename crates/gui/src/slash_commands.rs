@@ -11,7 +11,7 @@ pub fn group_only(command: &CommandInfo) -> bool {
 
 pub(crate) fn icon_for(action: Action) -> IconName {
     match action {
-        Action::NewChat => IconName::Plus,
+        Action::OpenStartScreen => IconName::Plus,
         Action::Retry => IconName::RotateCw,
         Action::Continue => IconName::StepForward,
         Action::Macro => IconName::SquareTerminal,
@@ -39,7 +39,7 @@ mod tests {
     #[test]
     fn every_command_runs_its_intended_action() {
         for (name, action) in [
-            ("/clear", Action::NewChat),
+            ("/clear", Action::OpenStartScreen),
             ("/retry", Action::Retry),
             ("/continue", Action::Continue),
             ("/cont", Action::Continue),

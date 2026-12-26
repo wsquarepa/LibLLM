@@ -165,7 +165,7 @@ impl Row {
             Row::Number(NumberSetting::KeptMessages) => "Messages kept verbatim",
             Row::Number(NumberSetting::MaxConsecutiveReplies) => "Max consecutive replies",
             Row::SummaryApiUrl => UrlSetting::SummaryApi.title(),
-            Row::Prompt(PromptKind::Conversation) => "Session summary prompt",
+            Row::Prompt(PromptKind::Session) => "Session summary prompt",
             Row::Prompt(PromptKind::SpeakerNudge) => "Speaker nudge",
             Row::Passkey => "Passkey",
             Row::RememberedDevice => "Remembered device",
@@ -213,7 +213,7 @@ impl Row {
             )
             | Row::CondensingEnabled
             | Row::SummaryApiUrl
-            | Row::Prompt(PromptKind::Conversation) => "Context",
+            | Row::Prompt(PromptKind::Session) => "Context",
             Row::Number(NumberSetting::MaxConsecutiveReplies)
             | Row::Prompt(PromptKind::SpeakerNudge) => "Group chats",
             Row::Passkey | Row::RememberedDevice | Row::OsSignIn => "Encryption",
@@ -277,7 +277,7 @@ impl Row {
                 .into();
             }
             Row::SummaryApiUrl => "Empty uses the main API URL",
-            Row::Prompt(PromptKind::Conversation) => "",
+            Row::Prompt(PromptKind::Session) => "",
             Row::Prompt(PromptKind::SpeakerNudge) => {
                 "Sent before each group reply; empty sends none"
             }
@@ -347,7 +347,7 @@ impl Row {
             Row::Number(NumberSetting::KeptMessages) => "kept-messages",
             Row::Number(NumberSetting::MaxConsecutiveReplies) => "max-consecutive-replies",
             Row::SummaryApiUrl => "summary-api-url",
-            Row::Prompt(PromptKind::Conversation) => "conversation-summary-prompt",
+            Row::Prompt(PromptKind::Session) => "session-summary-prompt",
             Row::Prompt(PromptKind::SpeakerNudge) => "speaker-nudge",
             Row::Passkey => "passkey",
             Row::RememberedDevice => "remembered-device",
@@ -440,7 +440,7 @@ pub(super) fn section_rows(section: Section, conditions: Conditions) -> Vec<Row>
             Row::Number(NumberSetting::TriggerPercent),
             Row::Number(NumberSetting::KeptMessages),
             Row::SummaryApiUrl,
-            Row::Prompt(PromptKind::Conversation),
+            Row::Prompt(PromptKind::Session),
             Row::Number(NumberSetting::MaxConsecutiveReplies),
             Row::Prompt(PromptKind::SpeakerNudge),
         ])

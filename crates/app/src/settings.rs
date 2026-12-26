@@ -393,8 +393,8 @@ impl fmt::Display for NumberRange {
 pub enum PromptKind {
     /// `[files] summary_prompt`, which summarizes one attached file.
     File,
-    /// `[summarization] prompt`, which condenses the conversation.
-    Conversation,
+    /// `[summarization] prompt`, which condenses a session.
+    Session,
     /// `[group_chat] nudge_prompt`, sent before each group reply. Blank sends none.
     SpeakerNudge,
 }
@@ -403,7 +403,7 @@ impl PromptKind {
     /// Every prompt, in the order of the variants.
     pub const ALL: [PromptKind; 3] = [
         PromptKind::File,
-        PromptKind::Conversation,
+        PromptKind::Session,
         PromptKind::SpeakerNudge,
     ];
 
@@ -411,7 +411,7 @@ impl PromptKind {
     pub fn field(self) -> &'static str {
         match self {
             Self::File => "files.summary_prompt",
-            Self::Conversation => "summarization.prompt",
+            Self::Session => "summarization.prompt",
             Self::SpeakerNudge => "group_chat.nudge_prompt",
         }
     }
@@ -419,7 +419,7 @@ impl PromptKind {
     pub fn value(self, config: &Config) -> &str {
         match self {
             Self::File => &config.files.summary_prompt,
-            Self::Conversation => &config.summarization.prompt,
+            Self::Session => &config.summarization.prompt,
             Self::SpeakerNudge => &config.group_chat.nudge_prompt,
         }
     }
@@ -432,7 +432,7 @@ impl PromptKind {
     fn slot(self, config: &mut Config) -> &mut String {
         match self {
             Self::File => &mut config.files.summary_prompt,
-            Self::Conversation => &mut config.summarization.prompt,
+            Self::Session => &mut config.summarization.prompt,
             Self::SpeakerNudge => &mut config.group_chat.nudge_prompt,
         }
     }
@@ -608,7 +608,7 @@ fn checked_api_url(field: &'static str, raw: &str) -> Result<Option<String>, Set
 
 fn checked_prompt(kind: PromptKind, text: String) -> Result<String, SettingRefusal> {
     let required = match kind {
-        PromptKind::File | PromptKind::Conversation => true,
+        PromptKind::File | PromptKind::Session => true,
         PromptKind::SpeakerNudge => false,
     };
     if required && text.trim().is_empty() {

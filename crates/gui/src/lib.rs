@@ -14,7 +14,7 @@ pub mod composer_chips;
 pub mod confirm;
 pub mod copy_feedback;
 mod cut_text;
-mod detail_panel;
+pub mod detail_panel;
 mod dialog_controls;
 pub mod feedback_line;
 mod field_menu;

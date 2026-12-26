@@ -13,9 +13,10 @@ use adamantine_gui::copy_feedback::{
     COPIED_SELECTOR, SHOWN_CODE_COPY_SELECTOR, code_block_header_selector,
     code_block_language_selector,
 };
+use adamantine_gui::detail_panel::DETAIL_SCROLLED_SELECTOR;
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::{
-    DETAIL_SCROLLED_SELECTOR, DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR,
+    DETAIL_SELECTOR as LIBRARY_DETAIL_SELECTOR,
     FIRST_MESSAGE_SELECTOR as LIBRARY_FIRST_MESSAGE_SELECTOR,
 };
 use gpui::{

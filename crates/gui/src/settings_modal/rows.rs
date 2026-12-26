@@ -770,13 +770,14 @@ impl SettingsModal {
     }
 
     fn connection_status(&self) -> Option<RowStatus> {
-        let tone = match &self.test {
-            ConnectionTest::Idle => return None,
-            ConnectionTest::Running | ConnectionTest::Done(ConnectionReport::Reachable { .. }) => {
-                Tone::Quiet
-            }
-            ConnectionTest::Done(ConnectionReport::Failed { .. }) => Tone::Failed,
-        };
+        let tone =
+            match &self.test {
+                ConnectionTest::Idle => return None,
+                ConnectionTest::Running
+                | ConnectionTest::Done(ConnectionReport::Reachable { .. }) => Tone::Quiet,
+                ConnectionTest::Done(ConnectionReport::Failed { .. })
+                | ConnectionTest::Stopped(_) => Tone::Failed,
+            };
         self.test.message().map(|text| RowStatus { text, tone })
     }
 }

@@ -3061,8 +3061,33 @@ async fn a_connection_test_with_nothing_listening_leads_with_that_and_not_the_ad
         .expect("a result is shown");
 
     let (first, rest) = message.split_once('\n').expect("the rest is under Details");
-    assert_eq!(first, "Could not connect: connection refused");
+    assert_eq!(
+        first,
+        "Could not connect: nothing is running at this address"
+    );
     assert!(rest.contains(address), "{rest}");
+}
+
+#[gpui::test]
+async fn a_connection_test_says_a_token_that_cannot_be_sent_in_a_plain_sentence(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let auth = Auth::Bearer {
+        token: "hunter2\n".to_owned(),
+    };
+    let (view, mut visual) = open_with_saved_auth(cx, auth);
+
+    let message = test_the_connection(&view, &mut visual)
+        .message()
+        .expect("a result is shown");
+
+    let (first, rest) = message.split_once('\n').expect("the rest is under Details");
+    assert_eq!(
+        first,
+        "The header value or token has a character that cannot be sent, such as a line break"
+    );
+    assert!(rest.contains("invalid header value"), "{rest}");
 }
 
 #[gpui::test]

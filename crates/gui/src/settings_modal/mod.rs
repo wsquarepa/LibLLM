@@ -28,10 +28,11 @@ use std::sync::Arc;
 
 use adamantine_app::backup_points::BackupPoint;
 use adamantine_app::backup_verify::VerifyScope;
+use adamantine_app::chat::failure::FailureKind;
 use adamantine_app::data_dir::DataDirState;
 use adamantine_app::data_operation::DataOperations;
 use adamantine_app::presets::PresetLibrary;
-use adamantine_app::probes::{ConnectionProblem, ConnectionReport, ServerRefusal};
+use adamantine_app::probes::ConnectionReport;
 use adamantine_app::remembered_device::Gate;
 use adamantine_app::settings::{
     Connection, NumberSetting, PromptKind, SettingChange, SettingRefusal, SettingsWriteError,
@@ -40,6 +41,7 @@ use adamantine_app::theme_store::same_theme_name;
 use adamantine_core::config::{AuthKind, ChatWidth, Config, ServerTemplateMatch, ThemeChoice};
 use adamantine_core::persona::PersonaId;
 use adamantine_core::preset::PresetKind;
+use adamantine_core::text::error_chain;
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, Pixels, Role, ScrollHandle,
     SharedString, Size, Styled, Subscription, Window, actions, prelude::*, px, size,
@@ -79,6 +81,7 @@ use crate::feedback_line;
 use crate::keyboard::{SETTINGS_CONTEXT, SETTINGS_PASSKEY_CONTEXT};
 use crate::passkey_dialog::{PasskeyDialog, PasskeyDialogEvent};
 use crate::settings::SettingsStore;
+use crate::tokio_bridge::TokioBridgeError;
 
 pub const SETTINGS_SELECTOR: &str = "settings";
 pub const CLOSE_SELECTOR: &str = "settings-close";
@@ -331,6 +334,8 @@ pub enum ConnectionTest {
     Idle,
     Running,
     Done(ConnectionReport),
+    /// The task that ran the test ended without a report, for this reason.
+    Stopped(String),
 }
 
 impl ConnectionTest {
@@ -342,31 +347,40 @@ impl ConnectionTest {
             ConnectionTest::Done(ConnectionReport::Reachable { model }) => {
                 Some(format!("Connected. Model: {model}"))
             }
-            ConnectionTest::Done(ConnectionReport::Failed {
-                url,
-                reason,
-                problem,
-            }) => {
-                // What happened leads, and the address and the whole answer follow.
-                let happened = match problem {
-                    ConnectionProblem::Refused(ServerRefusal { status, said })
-                        if said.is_empty() =>
-                    {
-                        format!("The server answered {status}")
-                    }
-                    ConnectionProblem::Refused(ServerRefusal { status, said }) => {
-                        format!("The server answered {status}: {said}")
-                    }
-                    ConnectionProblem::TimedOut => "The server did not answer in time".to_owned(),
-                    ConnectionProblem::NotConnected(cause) => format!("Could not connect: {cause}"),
-                    ConnectionProblem::Other(cause) => {
-                        format!("Could not use the server: {cause}")
-                    }
-                };
-                Some(format!("{happened}\nCould not use {url}: {reason}"))
-            }
+            // What happened leads, and the address and the whole answer follow.
+            ConnectionTest::Done(ConnectionReport::Failed { url, reason, kind }) => Some(format!(
+                "{}\nCould not use {url}: {reason}",
+                test_failure_text(kind)
+            )),
+            ConnectionTest::Stopped(reason) => Some(format!("Could not use the server: {reason}")),
         }
     }
+}
+
+/// What a failed connection test says first, ahead of the address and the whole reason.
+fn test_failure_text(kind: &FailureKind) -> String {
+    let sentence = match kind {
+        FailureKind::LoginHeaderName => {
+            "The header name is empty or has a character that is not allowed"
+        }
+        FailureKind::LoginValue => {
+            "The header value or token has a character that cannot be sent, such as a line break"
+        }
+        FailureKind::NotAnAddress => "The API URL is not a whole http or https address",
+        FailureKind::NothingListening => "Could not connect: nothing is running at this address",
+        FailureKind::NotSecure => "Could not make a secure connection",
+        FailureKind::NoAnswer => "The server did not answer",
+        FailureKind::Refused { status, said } if said.is_empty() => {
+            return format!("The server answered {status}");
+        }
+        FailureKind::Refused { status, said } => {
+            return format!("The server answered {status}: {said}");
+        }
+        FailureKind::ServerError { .. } => "The server stopped with an error",
+        FailureKind::ConnectionLost => "The connection was lost",
+        FailureKind::Unreadable => "The server's answer is not a list of models",
+    };
+    sentence.to_owned()
 }
 
 /// What the About section shows of the running build.
@@ -1308,15 +1322,18 @@ impl SettingsModal {
         tested
     }
 
-    /// Shows the `report` of the test of `tested`, unless those settings are no longer in use.
+    /// Shows the `outcome` of the test of `tested`, unless those settings are no longer in use.
     pub(crate) fn finish_connection_test(
         &mut self,
         tested: &Connection,
-        report: ConnectionReport,
+        outcome: Result<ConnectionReport, TokioBridgeError>,
         cx: &mut Context<Self>,
     ) {
         if self.tested.as_ref() == Some(tested) {
-            self.test = ConnectionTest::Done(report);
+            self.test = outcome.map_or_else(
+                |error| ConnectionTest::Stopped(error_chain(&error)),
+                ConnectionTest::Done,
+            );
             cx.notify();
         }
     }

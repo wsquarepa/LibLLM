@@ -1,4 +1,5 @@
-//! Why a reply's request did not complete, in the words the desktop app and `admc` show.
+//! Why a request did not complete, and for a reply's request the words the desktop app and `admc`
+//! show.
 
 use std::error::Error;
 use std::io;
@@ -95,7 +96,7 @@ pub enum FailureKind {
     },
     /// The connection ended before the reply did.
     ConnectionLost,
-    /// What the server sent is not a reply.
+    /// What the server sent is not what the request asks for.
     Unreadable,
 }
 
@@ -226,7 +227,9 @@ impl ReplyFailure {
     }
 }
 
-fn kind(error: &ApiError) -> FailureKind {
+/// What went wrong with a request that ended in `error`. Once connected, running out of time or a
+/// body that does not decode counts as a lost connection, which both mean for a streamed reply.
+pub(crate) fn kind(error: &ApiError) -> FailureKind {
     match error {
         ApiError::Auth(AuthError::InvalidHeaderName(_)) => FailureKind::LoginHeaderName,
         ApiError::Auth(AuthError::InvalidHeaderValue(_)) => FailureKind::LoginValue,
@@ -280,7 +283,7 @@ fn next_cause<'a>(error: &'a (dyn Error + 'static)) -> Option<&'a (dyn Error + '
 
 /// The reason a server gave in the `body` of a refusal, on one line and cut when long, or empty
 /// when it gave none.
-pub(crate) fn refusal_words(body: &str) -> String {
+fn refusal_words(body: &str) -> String {
     quoted(&refusal_reason(body))
 }
 
@@ -585,6 +588,26 @@ mod tests {
                     "{failure:?}: {words}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_refusal_gives_the_string_a_server_puts_its_reason_in_and_quotes_no_other_json() {
+        for (body, said) in [
+            (r#""Not found""#, "Not found"),
+            (r#"{"error":{"message":"Not found"}}"#, "Not found"),
+            (r#"{"error":"Not found"}"#, "Not found"),
+            (r#"{"message":"Not found"}"#, "Not found"),
+            (r#"{"detail":"Not found"}"#, "Not found"),
+            (
+                r#"{"detail":[{"msg":"field required"},{"msg":"not a number"}]}"#,
+                "field required; not a number",
+            ),
+            (r#"{"detail":[]}"#, ""),
+            (r#"{"status":"down"}"#, ""),
+            ("Not found", "Not found"),
+        ] {
+            assert_eq!(refusal_words(body), said, "{body}");
         }
     }
 

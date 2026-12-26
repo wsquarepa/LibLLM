@@ -3087,7 +3087,7 @@ async fn a_connection_test_with_nothing_listening_leads_with_that_and_not_the_ad
     let (first, rest) = message.split_once('\n').expect("the rest is under Details");
     assert_eq!(
         first,
-        "Could not connect: nothing is running at this address"
+        "Could not reach the server: nothing is running at this address"
     );
     assert!(rest.contains(address), "{rest}");
 }

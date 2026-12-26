@@ -377,7 +377,9 @@ fn test_failure_text(kind: &FailureKind) -> String {
             "The header value or token has a character that cannot be sent, such as a line break"
         }
         FailureKind::NotAnAddress => "The API URL is not a whole http or https address",
-        FailureKind::NothingListening => "Could not connect: nothing is running at this address",
+        FailureKind::NothingListening => {
+            "Could not reach the server: nothing is running at this address"
+        }
         FailureKind::NotSecure => "Could not make a secure connection",
         FailureKind::NoAnswer => "Could not reach the server: no answer",
         FailureKind::Refused { status, said } if said.is_empty() => {

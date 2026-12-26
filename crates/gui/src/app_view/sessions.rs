@@ -734,7 +734,7 @@ impl AppView {
         for (session, message) in lost {
             let place = self.place_of_message(Some(&session), cx);
             let report = format!("It was left {place}, which is no longer there.\n\n{message}");
-            feedback::text_not_stored(MESSAGE_NOT_SENT, report, window, cx);
+            feedback::failure_to_go_by(MESSAGE_NOT_SENT, report, window, cx);
         }
         // A search replaces the hits under the pointer and why one did not open, which no message
         // stored in a turn may do. The listing after the turn searches for what it stored.

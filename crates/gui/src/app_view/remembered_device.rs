@@ -37,7 +37,7 @@ impl ForgetProblem {
     }
 
     fn show(self, window: &mut Window, cx: &mut App) {
-        feedback::failure(self.title, self.report, window, cx);
+        feedback::failure_to_go_by(self.title, self.report, window, cx);
     }
 }
 

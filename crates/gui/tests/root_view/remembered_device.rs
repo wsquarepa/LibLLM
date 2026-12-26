@@ -310,8 +310,11 @@ async fn an_unavailable_credential_store_is_reported_and_typing_still_works(
     click(&mut visual, FEEDBACK_DETAILS_SELECTOR);
     assert!(rendered(&mut visual, FEEDBACK_REPORT_SELECTOR).is_some());
     advance_feedback_clock(&visual, Duration::from_secs(1));
-    assert_eq!(rendered(&mut visual, FEEDBACK_DETAILS_SELECTOR), None);
-    assert!(rendered(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR).is_some());
+    assert_eq!(
+        toast_count(&mut visual),
+        2,
+        "both say what is still to be done"
+    );
     assert_report_text(
         &feedback,
         "Could not remove the stored key",

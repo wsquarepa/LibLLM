@@ -3371,6 +3371,7 @@ fn report_of_the_toast(
     };
     assert_eq!(reported, title);
     keys(visual, "escape");
+    advance_feedback_clock(visual, Duration::from_secs(1));
     body.to_string()
 }
 

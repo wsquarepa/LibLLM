@@ -515,6 +515,17 @@ impl Toast {
         Self::new(level, title).action(ToastAction::details(title, report.into()))
     }
 
+    /// [`Self::reported`] for a `report` that the user still needs after reading it: it says what to
+    /// set right elsewhere, or holds the only copy of a text of theirs. The toast stays when its
+    /// Details is closed, so that the report can be read again.
+    fn reported_to_go_by(
+        level: Level,
+        title: &'static str,
+        report: impl Into<SharedString>,
+    ) -> Self {
+        Self::new(level, title).action(ToastAction::details(title, report.into()).keeps_toast())
+    }
+
     /// A finished file output: `message`, which names the full `path`, and Show in folder.
     /// `level` is [`Level::Warning`] when the message says what is wrong with the written file.
     pub(super) fn file_written(
@@ -544,23 +555,20 @@ pub(crate) fn failure(
     Toast::reported(Level::Error, title, report).show(window, cx);
 }
 
-/// [`failure`] for a `report` with the only copy of a message, a reply or an edit that was not
-/// stored. The toast stays when its Details is closed, so that the text can be read again.
-pub(crate) fn text_not_stored(
+/// [`failure`] whose toast stays, as [`Toast::reported_to_go_by`] tells.
+pub(crate) fn failure_to_go_by(
     title: &'static str,
     report: impl Into<SharedString>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    Toast::new(Level::Error, title)
-        .action(ToastAction::details(title, report.into()).keeps_toast())
-        .show(window, cx);
+    Toast::reported_to_go_by(Level::Error, title, report).show(window, cx);
 }
 
 /// The toast for all that Settings asked for and that failed once Settings was closed, as
 /// [`super::settings_failures::SettingsFailures`] tells it.
 pub(super) fn settings_failed(title: &'static str, report: impl Into<SharedString>) -> Toast {
-    Toast::reported(Level::Error, title, report).id(SETTINGS_FAILED)
+    Toast::reported_to_go_by(Level::Error, title, report).id(SETTINGS_FAILED)
 }
 
 /// The toast action that reveals `path` in the platform's file manager.

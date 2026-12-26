@@ -39,7 +39,7 @@ pub(super) fn report_if_lost(ask: &Ask, event: &TurnEvent, window: &mut Window, 
         }) => {
             let why = error.described(request.as_deref(), FrontEnd::DesktopApp);
             let report = format!("{why}\n\n{}", reply.text());
-            feedback::text_not_stored(REPLY_NOT_SAVED, report, window, cx);
+            feedback::failure_to_go_by(REPLY_NOT_SAVED, report, window, cx);
         }
         TurnEvent::Ended(TurnEnd::Refused(error)) => {
             report_not_sent(ask, &error_chain(error), window, cx);
@@ -61,7 +61,7 @@ pub(super) fn report_not_sent(ask: &Ask, reason: &str, window: &mut Window, cx: 
         return;
     };
     let message = message_report(text, attachments.iter().map(Attachment::basename));
-    feedback::text_not_stored(
+    feedback::failure_to_go_by(
         MESSAGE_NOT_SENT,
         format!("{reason}\n\n{message}"),
         window,
@@ -325,7 +325,7 @@ impl ChatView {
                 "The session went on before it was saved.\n\n{}",
                 reply.text()
             );
-            feedback::text_not_stored(REPLY_NOT_SAVED, report, window, cx);
+            feedback::failure_to_go_by(REPLY_NOT_SAVED, report, window, cx);
         }
     }
 

@@ -1624,28 +1624,29 @@ async fn a_hit_off_the_branch_while_the_reply_generates_says_to_wait_inline(
 }
 
 #[gpui::test]
-async fn the_line_asking_to_end_an_edit_goes_once_the_edit_is_sent(cx: &mut TestAppContext) {
+async fn the_line_asking_to_end_an_edit_goes_only_once_the_edit_is_sent(cx: &mut TestAppContext) {
+    const LINE: Option<&str> = Some("Save or cancel the edit first");
     let runtime = Runtime::new().expect("test runtime starts");
-    let stream = ScriptedStream::start(&runtime, vec![phase(&["Half of", " an answer"])]);
-    let _data_dir = isolated_data_dir();
-    let (startup, _) = seeded_sessions(vec![("Crossroads", branched_session())]);
-    let (view, mut visual) = open_chatting(cx, &stream.api_url, startup);
-    focus_message(&mut visual, 0);
-    keys(&mut visual, "e");
-    visual.simulate_input(" again");
-    search(&mut visual, "lighthouse");
-    keys(&mut visual, "down");
-    activate_focused(&mut visual);
-    assert_eq!(
-        unopened_hit_line(&view, &visual),
-        Some("Save or cancel the edit first")
-    );
+    for (edited, message, line_during_the_reply) in [(0, "", None), (1, "More", LINE)] {
+        let stream = ScriptedStream::start(&runtime, vec![phase(&["Half of", " an answer"])]);
+        let _data_dir = isolated_data_dir();
+        let (startup, _) = seeded_sessions(vec![("Crossroads", branched_session())]);
+        let (view, mut visual) = open_chatting(cx, &stream.api_url, startup);
+        focus_message(&mut visual, edited);
+        keys(&mut visual, "e");
+        visual.simulate_input(" again");
+        search(&mut visual, "lighthouse");
+        keys(&mut visual, "down");
+        activate_focused(&mut visual);
+        assert_eq!(unopened_hit_line(&view, &visual), LINE);
 
-    click(&mut visual, SEND_SELECTOR);
-    wait_for_draft(&view, &mut visual, "Half of an answer");
-    settle_stored_work(&mut visual);
+        type_message(&mut visual, message);
+        click(&mut visual, SEND_SELECTOR);
+        wait_for_draft(&view, &mut visual, "Half of an answer");
+        settle_stored_work(&mut visual);
 
-    assert_eq!(unopened_hit_line(&view, &visual), None);
+        assert_eq!(unopened_hit_line(&view, &visual), line_during_the_reply);
+    }
 }
 
 /// A group of Ada and Bob in the middle of a round, with Ada's reply "A1" streaming, and a former

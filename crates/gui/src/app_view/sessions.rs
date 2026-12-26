@@ -742,8 +742,7 @@ impl AppView {
         self.show_in_sidebar(sessions, pictures, cx);
         if searches_again {
             self.search_messages_again(cx);
-        } else {
-            // A turn starts only once no edit is open.
+        } else if !self.chat.read(cx).has_unsaved_edit(cx) {
             self.sidebar
                 .update(cx, |sidebar, cx| sidebar.edit_ended(cx));
         }

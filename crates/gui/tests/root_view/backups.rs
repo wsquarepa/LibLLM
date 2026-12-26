@@ -670,8 +670,8 @@ async fn back_up_now_after_a_damaged_full_backup_says_so_in_its_row_and_moves_no
         assert_eq!(
             backup_note(&view, &visual).as_deref(),
             Some(
-                "A full backup point was taken, because the last full backup cannot be read. \
-                 Check backups shows which points are lost."
+                "A new full backup was taken, because the last one cannot be read. Check backups \
+                 shows which points are lost."
             )
         );
         assert_eq!(reporting_rows(&mut visual), idle);

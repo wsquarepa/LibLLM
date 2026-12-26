@@ -13,12 +13,9 @@ use adamantine_core::crypto::KeySet;
 use adamantine_core::text::error_chain;
 use gpui::{Context, Task, Window};
 
-use super::AppView;
 use super::row_operation::RowReport;
+use super::{AppView, feedback};
 use crate::settings_modal::Row;
-
-const TAKEN_IN_FULL: &str = "A full backup point was taken, because the last full backup cannot be \
-                             read. Check backups shows which points are lost.";
 
 /// What a read of the backup points found.
 pub(super) type PointsRead = Result<Vec<BackupPoint>, ListBackupPointsError>;
@@ -187,7 +184,7 @@ impl AppView {
                 match backup {
                     Snapshot::Taken {
                         base_unreadable: true,
-                    } => RowReport::Warned(TAKEN_IN_FULL.to_owned()),
+                    } => RowReport::Warned(feedback::TAKEN_IN_FULL.to_owned()),
                     Snapshot::Taken {
                         base_unreadable: false,
                     }

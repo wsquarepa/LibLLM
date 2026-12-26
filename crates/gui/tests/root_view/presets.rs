@@ -41,6 +41,7 @@ use adamantine_gui::library::instruct_editor::{
     INSTRUCT_STOP_ADD_SELECTOR, INSTRUCT_SYSTEM_SAME_AS_USER_SELECTOR, InstructEditor,
     InstructField, instruct_field_selector,
 };
+use adamantine_gui::library::preset_form::blank_note_selector;
 use adamantine_gui::library::reasoning_editor::{
     REASONING_EDITOR_SUFFIX_SELECTOR, ReasoningEditor,
 };
@@ -1118,7 +1119,7 @@ async fn editing_from_the_chip_opens_the_editor_and_save_or_cancel_returns_to_th
     let (startup, id, creative) = startup_with_preset();
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
-    from_sampling_menu(&mut visual, format!("sampling-edit-{creative}"));
+    from_sampling_menu(&mut visual, sampling_edit_selector(creative));
 
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),
@@ -1135,7 +1136,7 @@ async fn editing_from_the_chip_opens_the_editor_and_save_or_cancel_returns_to_th
     assert!(back_in_the_composer(&view, &mut visual));
     assert_eq!(stored_preset(creative).params.temperature, 0.4);
 
-    from_sampling_menu(&mut visual, format!("sampling-edit-{creative}"));
+    from_sampling_menu(&mut visual, sampling_edit_selector(creative));
     click(&mut visual, EDITOR_CANCEL_SELECTOR);
     assert!(back_in_the_composer(&view, &mut visual));
 }
@@ -1147,7 +1148,7 @@ async fn a_changed_draft_opened_from_the_chip_is_guarded_on_the_way_back(cx: &mu
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
     for answer in [UNSAVED_DISCARD_SELECTOR, UNSAVED_SAVE_SELECTOR] {
-        from_sampling_menu(&mut visual, format!("sampling-edit-{creative}"));
+        from_sampling_menu(&mut visual, sampling_edit_selector(creative));
         set_parameter(&mut visual, Parameter::Temperature, "0.2");
         press(&mut visual, "escape");
         assert!(guard_open(&mut visual));
@@ -1165,7 +1166,7 @@ async fn back_from_an_editor_opened_from_the_chip_shows_the_list(cx: &mut TestAp
     let _data_dir = isolated_data_dir();
     let (startup, _, creative) = startup_with_preset();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    from_sampling_menu(&mut visual, format!("sampling-edit-{creative}"));
+    from_sampling_menu(&mut visual, sampling_edit_selector(creative));
 
     click(&mut visual, EDITOR_BACK_SELECTOR);
 
@@ -1180,7 +1181,7 @@ async fn duplicating_from_the_chip_stores_nothing_until_the_copy_is_saved(cx: &m
     let (startup, id, creative) = startup_with_preset();
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
-    from_sampling_menu(&mut visual, format!("sampling-duplicate-{creative}"));
+    from_sampling_menu(&mut visual, sampling_duplicate_selector(creative));
 
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),
@@ -1193,7 +1194,7 @@ async fn duplicating_from_the_chip_stores_nothing_until_the_copy_is_saved(cx: &m
     assert!(back_in_the_composer(&view, &mut visual));
     assert_eq!(stored_preset_names(), ["Creative", "Default"]);
 
-    from_sampling_menu(&mut visual, format!("sampling-duplicate-{creative}"));
+    from_sampling_menu(&mut visual, sampling_duplicate_selector(creative));
     click(&mut visual, EDITOR_SAVE_SELECTOR);
 
     assert!(back_in_the_composer(&view, &mut visual));
@@ -1215,7 +1216,7 @@ async fn a_new_preset_from_the_chip_returns_to_the_chat_when_saved(cx: &mut Test
     let (startup, id, _) = startup_with_preset();
     let (view, mut visual) = open_visual_app_with(cx, startup);
 
-    from_sampling_menu(&mut visual, "sampling-new".to_owned());
+    from_sampling_menu(&mut visual, SAMPLING_NEW_SELECTOR.to_owned());
 
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),
@@ -2790,6 +2791,11 @@ async fn an_instruct_preset_renamed_to_a_name_in_use_is_refused_in_its_editor(
     assert_eq!(stored_instruct(chatml_id()), bundled_chatml());
 }
 
+/// What the editor says beside `field` while its value shows as an empty box.
+fn blank_note(field: InstructField) -> &'static str {
+    leak(blank_note_selector(instruct_field_selector(field)))
+}
+
 #[gpui::test]
 async fn a_value_of_line_breaks_or_spaces_says_so_beside_its_label_and_moves_nothing(
     cx: &mut TestAppContext,
@@ -2799,10 +2805,10 @@ async fn a_value_of_line_breaks_or_spaces_says_so_beside_its_label_and_moves_not
     click(&mut visual, instruct_row(alpaca_id()));
     click(&mut visual, action(Kind::InstructPreset, Act::Edit));
     let field = instruct_field_selector(InstructField::FirstInputSequence);
-    let note = "instruct-editor-first-input-sequence-blank";
+    let note = blank_note(InstructField::FirstInputSequence);
 
-    assert!(rendered(&mut visual, "instruct-editor-input-suffix-blank").is_some());
-    assert!(rendered(&mut visual, "instruct-editor-input-sequence-blank").is_none());
+    assert!(rendered(&mut visual, blank_note(InstructField::InputSuffix)).is_some());
+    assert!(rendered(&mut visual, blank_note(InstructField::InputSequence)).is_none());
 
     for window in [(1200., 720.), (MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)] {
         visual.simulate_resize(size(px(window.0), px(window.1)));

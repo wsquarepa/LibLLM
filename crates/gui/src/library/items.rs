@@ -19,8 +19,15 @@ use super::editing::Arrival;
 use super::regex_list::ListedRule;
 use super::request::{AnyPreset, ExportRequest, ItemId, LibraryRequest, RowItem};
 use super::system_prompt_editor::SystemPromptEditorStart;
-use super::theme_list::{ListedTheme, ThemeRequest, file_name, theme_selector};
+use super::theme_list::{
+    ListedTheme, ThemeRequest, file_name, invalid_theme_selector, theme_selector,
+};
 use super::{Kind, Library, LibraryEvent, object_selector};
+
+/// Names the row of the macro called `name` so headless tests can find it.
+pub fn macro_row_selector(name: &str) -> String {
+    format!("library-macro-row-{name}")
+}
 
 pub(super) const ROW_HEIGHT: Pixels = px(52.);
 const SYSTEM_PROMPT_ROW_HEIGHT: Pixels = px(36.);
@@ -137,11 +144,9 @@ impl Item {
     pub(super) fn selector(&self, kind: Kind) -> String {
         match self.id() {
             RowId::Object(id) => object_selector(kind, id),
-            RowId::Macro(_) => format!("library-macro-row-{}", self.name()),
+            RowId::Macro(_) => macro_row_selector(self.name()),
             RowId::Theme(name) => theme_selector(&name),
-            RowId::InvalidThemeFile(path) => {
-                format!("library-theme-invalid-{}", file_name(&path))
-            }
+            RowId::InvalidThemeFile(path) => invalid_theme_selector(&file_name(&path)),
         }
     }
 

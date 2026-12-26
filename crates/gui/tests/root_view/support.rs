@@ -62,6 +62,7 @@ use adamantine_gui::composer_chips::{
 use adamantine_gui::confirm::{
     CONFIRM_ACCEPT_SELECTOR, CONFIRM_PROGRESS_SELECTOR, UNSAVED_CANCEL_SELECTOR,
 };
+use adamantine_gui::feedback_line::details_selector;
 use adamantine_gui::import_view::{
     IMPORT_COMMIT_SELECTOR, ImportRow, ImportView, collision_option_selector,
     collision_select_selector,
@@ -70,7 +71,9 @@ use adamantine_gui::keyboard::{PANE_FOCUS_KEYS, SAVE_DRAFT_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
 use adamantine_gui::library::actions::{Act, action_selector};
 use adamantine_gui::library::editor::DraftHead;
+use adamantine_gui::library::items::macro_row_selector;
 use adamantine_gui::library::sampling_editor::parameter_selector;
+use adamantine_gui::library::theme_list::theme_selector;
 use adamantine_gui::library::turn_prompt_preview::{PreviewSourceKind, TurnPromptPreviewPane};
 use adamantine_gui::library::{
     CHANGE_PICTURE_SELECTOR, Kind, Library, object_selector, rail_selector,
@@ -2521,9 +2524,6 @@ pub(crate) fn assert_refused(view: &Entity<AppView>, visual: &mut VisualTestCont
     assert_eq!(composer_text(view, visual), typed);
 }
 
-/// Names the Details button of the failure line.
-pub(crate) const CHAT_ERROR_DETAILS_SELECTOR: &str = "chat-error-details";
-
 /// Checks that a refused Enter is told by the hint under the composer, which reads `reason` and is
 /// announced, with no card over the composer.
 pub(crate) fn assert_said_by_the_hint(
@@ -3084,6 +3084,23 @@ pub(crate) fn rename_error(view: &Entity<AppView>, visual: &VisualTestContext) -
     library(view, visual).read_with(visual, |library, _| {
         library.rename_error().map(str::to_owned)
     })
+}
+
+pub(crate) fn macro_row(name: &str) -> &'static str {
+    leak(macro_row_selector(name))
+}
+
+pub(crate) fn theme_row(name: &str) -> &'static str {
+    leak(theme_selector(name))
+}
+
+pub(crate) fn system_prompt_row(id: Uuid) -> &'static str {
+    leak(object_selector(Kind::SystemPrompt, id))
+}
+
+/// The Details button of the line named `line`.
+pub(crate) fn details_of(line: &str) -> &'static str {
+    leak(details_selector(line))
 }
 
 pub(crate) fn preset_row(id: Uuid) -> &'static str {

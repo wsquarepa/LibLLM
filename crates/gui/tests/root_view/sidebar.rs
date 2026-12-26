@@ -30,8 +30,9 @@ use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::sidebar::SESSION_LIST_SELECTOR;
 use adamantine_gui::sidebar::{
     CHATS_HEADING_SELECTOR, LIBRARY_BUTTON_SELECTOR, NEW_CHAT_SELECTOR, RENAME_ERROR_SELECTOR,
-    RENAME_INPUT_SELECTOR, SEARCH_FIELD_SELECTOR, SETTINGS_BUTTON_SELECTOR, Sidebar, age_selector,
-    member_portrait_selector, portrait_selector, preview_selector, row_selector, title_selector,
+    RENAME_INPUT_SELECTOR, SEARCH_FIELD_SELECTOR, SETTINGS_BUTTON_SELECTOR, SIDEBAR_ERROR_SELECTOR,
+    Sidebar, age_selector, member_portrait_selector, portrait_selector, preview_selector,
+    row_selector, title_selector,
 };
 use adamantine_storage::db::Database;
 use gpui::{
@@ -912,7 +913,7 @@ async fn an_empty_name_is_refused_in_its_row_and_the_next_name_is_typed_at_once(
         let reason = bounds_of(&mut visual, RENAME_ERROR_SELECTOR);
         assert_eq!(reason, preview, "{window:?}");
         assert_eq!(parts(&mut visual), before, "{window:?}");
-        assert_eq!(rendered(&mut visual, "sidebar-error"), None);
+        assert_eq!(rendered(&mut visual, SIDEBAR_ERROR_SELECTOR), None);
 
         keys(&mut visual, "ctrl-a");
         type_text(&mut visual, "Alph");

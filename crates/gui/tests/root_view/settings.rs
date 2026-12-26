@@ -37,12 +37,13 @@ use adamantine_gui::settings_modal::{
     DEFAULT_PERSONA_MARKER_SELECTOR, DEFAULT_PERSONA_SELECTOR, EMPTY_SEARCH_SELECTOR,
     FILES_ENABLED_SELECTOR, FORGET_DISMISSED_TEMPLATES_SELECTOR, Field, NAV_SELECTOR,
     RAIL_SELECTOR, REBUILD_INDEX_SELECTOR, Row, SEARCH_SELECTOR, SEND_WITH_ENTER_SELECTOR,
-    SETTINGS_SELECTOR, SUMMARY_API_URL_SELECTOR, Section, TEST_CONNECTION_SELECTOR,
-    THEME_SELECT_EDIT_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, chat_width_option_selector,
-    default_persona_option_selector, number_selector, option_title_selector, preset_edit_selector,
-    preset_option_selector, preset_select_selector, prompt_expand_selector, prompt_reset_selector,
-    prompt_selector, section_selector, settings_row_selector, settings_status_details_selector,
-    settings_status_selector, theme_option_selector,
+    SERVER_TEMPLATE_MATCH_SELECTOR, SETTINGS_SELECTOR, SUMMARY_API_URL_SELECTOR, Section,
+    TEST_CONNECTION_SELECTOR, THEME_SELECT_EDIT_SELECTOR, THEME_SELECTOR, TLS_SELECTOR,
+    chat_width_option_selector, default_persona_option_selector, number_selector,
+    option_title_selector, preset_edit_selector, preset_option_selector, preset_select_selector,
+    prompt_expand_selector, prompt_reset_selector, prompt_selector, section_selector,
+    settings_description_selector, settings_note_selector, settings_row_selector,
+    settings_status_details_selector, settings_status_selector, theme_option_selector,
 };
 use adamantine_gui::sidebar::{SEARCH_FIELD_SELECTOR, SETTINGS_BUTTON_SELECTOR};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
@@ -279,7 +280,10 @@ async fn narrow_settings_keep_the_persona_label_and_both_controls_readable(
     let label = bounds_of(&mut visual, "settings-title-Default persona");
     let select = bounds_of(&mut visual, DEFAULT_PERSONA_SELECTOR);
     let edit = bounds_of(&mut visual, DEFAULT_PERSONA_EDIT_SELECTOR);
-    let row = bounds_of(&mut visual, "settings-row-default-persona");
+    let row = bounds_of(
+        &mut visual,
+        leak(settings_row_selector(Row::DefaultPersona)),
+    );
     assert!(label.bottom() <= select.top(), "{label:?}, {select:?}");
     assert!(
         select.right() <= edit.left() && edit.right() <= row.right(),
@@ -299,19 +303,29 @@ async fn edit_buttons_stand_left_of_their_select_while_it_ends_the_row(cx: &mut 
     let (_, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_settings_at(&mut visual, Section::Generation);
 
-    let row = bounds_of(&mut visual, "settings-row-instruct-preset");
+    let row = bounds_of(
+        &mut visual,
+        leak(settings_row_selector(Row::DefaultPreset(
+            PresetKind::Instruct,
+        ))),
+    );
     let select = bounds_of(&mut visual, preset_select_selector(PresetKind::Instruct));
     let edit = bounds_of(
         &mut visual,
         leak(preset_edit_selector(PresetKind::Instruct)),
     );
-    let without_edit = bounds_of(&mut visual, "settings-server-template-match");
+    let without_edit = bounds_of(&mut visual, SERVER_TEMPLATE_MATCH_SELECTOR);
     assert_eq!(select.right(), row.right());
     assert_eq!(without_edit.right(), row.right());
     assert_eq!(select.left() - edit.right(), px(8.));
 
     resize_to_minimum(&mut visual);
-    let row = bounds_of(&mut visual, "settings-row-instruct-preset");
+    let row = bounds_of(
+        &mut visual,
+        leak(settings_row_selector(Row::DefaultPreset(
+            PresetKind::Instruct,
+        ))),
+    );
     let select = bounds_of(&mut visual, preset_select_selector(PresetKind::Instruct));
     let edit = bounds_of(
         &mut visual,
@@ -337,7 +351,12 @@ async fn a_select_with_edit_comes_first_exactly_when_its_row_wraps(cx: &mut Test
     for width in 690_u16..=790 {
         visual.simulate_resize(size(px(f32::from(width)), px(800.)));
         visual.run_until_parked();
-        let row = bounds_of(&mut visual, "settings-row-instruct-preset");
+        let row = bounds_of(
+            &mut visual,
+            leak(settings_row_selector(Row::DefaultPreset(
+                PresetKind::Instruct,
+            ))),
+        );
         let select = bounds_of(&mut visual, preset_select_selector(PresetKind::Instruct));
         let edit = bounds_of(&mut visual, edit_selector);
         // A control on a line of its own starts it; beside its text it ends the row.
@@ -402,7 +421,10 @@ async fn a_prompt_box_runs_under_its_buttons_over_the_whole_row(cx: &mut TestApp
         if minimum {
             resize_to_minimum(&mut visual);
         }
-        let row = bounds_of(&mut visual, "settings-row-file-summary-prompt");
+        let row = bounds_of(
+            &mut visual,
+            leak(settings_row_selector(Row::Prompt(PromptKind::File))),
+        );
         let area = bounds_of(&mut visual, prompt_selector(PromptKind::File));
         let buttons = [
             bounds_of(&mut visual, expand),
@@ -443,7 +465,9 @@ async fn a_wrapped_control_stands_clear_of_its_text_and_a_result_starts_where_th
     open_settings_at(&mut visual, Section::DataSecurity);
     let description = bounds_of(
         &mut visual,
-        "settings-description-Use this when backup points are missing from the list",
+        leak(settings_description_selector(
+            "Use this when backup points are missing from the list",
+        )),
     );
     let button = bounds_of(&mut visual, REBUILD_INDEX_SELECTOR);
     assert!(
@@ -566,8 +590,8 @@ async fn settings_is_laid_out_as_its_design_frame(cx: &mut TestAppContext) {
     assert_eq!(close.right(), dialog.right() - px(1.) - px(20.));
     assert_eq!(shown(BREADCRUMB_SELECTOR).left(), nav.right() + px(20.));
 
-    let enter = shown("settings-row-send-with-enter");
-    let thinking = shown("settings-row-show-thinking");
+    let enter = shown(leak(settings_row_selector(Row::SendWithEnter)));
+    let thinking = shown(leak(settings_row_selector(Row::ShowThinking)));
     assert_eq!(enter.size, size(px(768.), px(60.)));
     assert_eq!(enter.left(), nav.right() + px(20.));
     assert_eq!(enter.top(), nav.top() + px(56.) + px(8.));
@@ -640,11 +664,17 @@ async fn the_send_with_enter_description_says_what_the_keys_do_now(cx: &mut Test
     let _data_dir = isolated_data_dir();
     let (_, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_settings(&mut visual);
-    let on = "settings-description-Shift+Enter inserts a new line";
+    let on = leak(settings_description_selector(
+        "Shift+Enter inserts a new line",
+    ));
     let off = if cfg!(target_os = "macos") {
-        "settings-description-Cmd+Enter sends, and Enter inserts a new line"
+        leak(settings_description_selector(
+            "Cmd+Enter sends, and Enter inserts a new line",
+        ))
     } else {
-        "settings-description-Ctrl+Enter sends, and Enter inserts a new line"
+        leak(settings_description_selector(
+            "Ctrl+Enter sends, and Enter inserts a new line",
+        ))
     };
     assert!(rendered(&mut visual, on).is_some());
     assert!(rendered(&mut visual, off).is_none());
@@ -1409,6 +1439,8 @@ async fn a_url_set_by_the_environment_is_read_only_and_names_the_variable(cx: &m
         shown.locked_by.as_deref(),
         Some("Set by ADAMANTINE_API_URL")
     );
+    let note = leak(settings_note_selector("Set by ADAMANTINE_API_URL"));
+    assert!(rendered(&mut visual, note).is_some());
 
     type_into(
         &mut visual,

@@ -69,7 +69,7 @@ impl Write {
             }
             Self::SystemPrompt => {
                 show_library(visual, Kind::SystemPrompt);
-                click(visual, leak(format!("library-system-prompt-{PROMPT_ID}")));
+                click(visual, system_prompt_row(PROMPT_ID));
                 keys(visual, "delete");
             }
             Self::RegexRule => {

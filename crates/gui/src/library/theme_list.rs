@@ -174,7 +174,7 @@ impl ListedTheme {
             Self::Valid { preview, .. } => {
                 let name = &preview.name;
                 let mode = mode_label(preview.mode);
-                let in_use = in_use.then(|| format!("library-theme-in-use-{name}"));
+                let in_use = in_use.then(|| theme_in_use_selector(name));
                 let selector = theme_selector(name);
                 let swatches = h_flex().gap_2().children(
                     COLOUR_LABELS
@@ -274,8 +274,18 @@ pub(super) fn swatch(
 }
 
 /// Names the row of the valid theme called `name` so headless tests can find it.
-pub(super) fn theme_selector(name: &str) -> String {
+pub fn theme_selector(name: &str) -> String {
     format!("library-theme-row-{name}")
+}
+
+/// Names the mark of the theme called `name` while it is in use.
+pub fn theme_in_use_selector(name: &str) -> String {
+    format!("library-theme-in-use-{name}")
+}
+
+/// Names the row of the theme file called `file_name` that is not a valid theme.
+pub fn invalid_theme_selector(file_name: &str) -> String {
+    format!("library-theme-invalid-{file_name}")
 }
 
 pub(super) fn file_name(path: &Path) -> String {

@@ -233,7 +233,7 @@ async fn a_server_error_is_shown_under_the_messages_with_url_and_status(cx: &mut
 
     let error = chat_error(&view, &visual).expect("an error is shown");
     assert_eq!(error, "The server failed: model exploded.");
-    click(&mut visual, CHAT_ERROR_DETAILS_SELECTOR);
+    click(&mut visual, details_of(CHAT_ERROR_SELECTOR));
     let url = format!("{}/v1/completions", server.uri());
     assert_report_text(&feedback, "What went wrong", &["HTTP status 500", &url]);
     visual.simulate_keystrokes("escape");

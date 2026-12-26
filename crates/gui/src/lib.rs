@@ -16,7 +16,7 @@ pub mod copy_feedback;
 mod cut_text;
 mod detail_panel;
 mod dialog_controls;
-mod feedback_line;
+pub mod feedback_line;
 mod field_menu;
 mod file_dialog;
 pub mod group_settings;

@@ -63,10 +63,16 @@ pub fn remove_greeting_selector(position: usize) -> String {
     format!("character-editor-remove-greeting-{position}")
 }
 
+/// Names the text of the alternate greeting at `position`, counting from 0, so headless tests can
+/// find it.
+pub fn alternate_greeting_text_selector(position: usize) -> String {
+    format!("character-editor-alternate-greeting-{position}-text")
+}
+
 /// Names the text and the Expand of the alternate greeting at `position`, counting from 0.
 fn greeting_text_selectors(position: usize) -> LongTextSelectors {
     LongTextSelectors {
-        field: format!("character-editor-alternate-greeting-{position}-text").into(),
+        field: alternate_greeting_text_selector(position).into(),
         expand: format!("character-editor-alternate-greeting-{position}-expand").into(),
     }
 }

@@ -23,8 +23,8 @@ use adamantine_gui::sidebar::message_hits::{
 };
 use adamantine_gui::sidebar::{
     CHATS_HEADING_SELECTOR, MESSAGES_HEADING_SELECTOR, MESSAGES_NOTE_SELECTOR, NO_MATCHES_SELECTOR,
-    SEARCH_EXAMPLES, SEARCH_FIELD_SELECTOR, SEARCH_TOOLTIP_SELECTOR, UNOPENED_HIT_SELECTOR,
-    hit_row_selector, row_selector,
+    SEARCH_EXAMPLES, SEARCH_FIELD_SELECTOR, SEARCH_TOOLTIP_SELECTOR, SIDEBAR_ERROR_SELECTOR,
+    UNOPENED_HIT_SELECTOR, hit_row_selector, row_selector,
 };
 use adamantine_storage::db::Database;
 use gpui::{
@@ -920,12 +920,12 @@ async fn entering_a_hit_clears_the_sidebar_error_while_its_jump_waits_for_the_da
     keys(&mut visual, "down");
     sidebar.update(&mut visual, |sidebar, cx| sidebar.fail("Not renamed", cx));
     visual.run_until_parked();
-    assert!(rendered(&mut visual, "sidebar-error").is_some());
+    assert!(rendered(&mut visual, SIDEBAR_ERROR_SELECTOR).is_some());
     let held = hold_write_lock();
 
     press_unsettled(&mut visual, "enter");
 
-    assert_eq!(rendered(&mut visual, "sidebar-error"), None);
+    assert_eq!(rendered(&mut visual, SIDEBAR_ERROR_SELECTOR), None);
     store_what_waits(held, &mut visual);
 }
 

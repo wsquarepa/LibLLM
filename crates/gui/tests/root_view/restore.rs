@@ -1246,7 +1246,7 @@ async fn the_header_message_fits_beside_the_close_button_and_goes_with_the_secti
     draw_next_frame(&mut visual);
 
     let notice = bounds_of(&mut visual, NOTICE_SELECTOR);
-    let details = bounds_of(&mut visual, leak(format!("{NOTICE_SELECTOR}-details")));
+    let details = bounds_of(&mut visual, details_of(NOTICE_SELECTOR));
     let close = bounds_of(&mut visual, CLOSE_SELECTOR);
     assert!(details.size.width > px(0.), "{details:?}");
     assert!(details.right() <= notice.right(), "{details:?} {notice:?}");

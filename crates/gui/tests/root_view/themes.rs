@@ -11,7 +11,9 @@ use adamantine_app::settings::SettingChange;
 use adamantine_app::theme_store::Mode;
 use adamantine_core::config::{Config, ThemeChoice};
 use adamantine_core::system_prompt::ASSISTANT_SYSTEM_PROMPT_ID;
-use adamantine_gui::app_view::{AppView, FeedbackText, observe_path_reveals};
+use adamantine_gui::app_view::{
+    AppView, FEEDBACK_REVEAL_SELECTOR, FeedbackText, observe_path_reveals,
+};
 use adamantine_gui::confirm::{
     CONFIRM_ACCEPT_SELECTOR, CONFIRM_ERROR_SELECTOR, UNSAVED_CANCEL_SELECTOR,
     UNSAVED_DISCARD_SELECTOR,
@@ -24,14 +26,19 @@ use adamantine_gui::library::editor::{
     EDITOR_CANCEL_SELECTOR, EDITOR_ERROR_SELECTOR, EDITOR_NAME_ERROR_SELECTOR,
     EDITOR_NAME_SELECTOR, EDITOR_SAVE_SELECTOR,
 };
-use adamantine_gui::library::system_prompt_editor::SystemPromptEditorStart;
-use adamantine_gui::library::theme_colours::THEME_COLOUR_FILTER_SELECTOR;
+use adamantine_gui::library::system_prompt_editor::{
+    SYSTEM_PROMPT_EDITOR_SELECTOR, SystemPromptEditorStart,
+};
+use adamantine_gui::library::theme_colours::{THEME_COLOUR_FILTER_SELECTOR, colour_group_selector};
 use adamantine_gui::library::theme_editor::{
     THEME_EDITOR_MODE_SELECTOR, THEME_EDITOR_RESET_COLOURS_SELECTOR,
     THEME_FILE_KEEP_EDITING_SELECTOR, THEME_FILE_NOTICE_SELECTOR, THEME_FILE_RELOAD_SELECTOR,
     ThemeEditor, theme_mode_selector,
 };
-use adamantine_gui::library::{Kind, NEW_SELECTOR, rail_selector};
+use adamantine_gui::library::theme_list::{
+    invalid_theme_selector, theme_in_use_selector, theme_selector,
+};
+use adamantine_gui::library::{Kind, LIBRARY_SELECTOR, NEW_SELECTOR, rail_selector};
 use adamantine_gui::settings_modal::{Section, THEME_SELECT_EDIT_SELECTOR};
 use adamantine_gui::sidebar::message_hits::{SnippetColours, snippet_colours};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
@@ -797,7 +804,7 @@ async fn the_speaker_palette_loads_from_a_theme_file_and_is_listed_with_the_app_
     click(&mut visual, THEME_COLOUR_FILTER_SELECTOR);
     type_text(&mut visual, "speaker");
 
-    assert!(rendered(&mut visual, "theme-colour-group-App colours").is_some());
+    assert!(rendered(&mut visual, leak(colour_group_selector("App colours"))).is_some());
     for number in 1..=8 {
         let key = format!("adamantine.speaker.{number}");
         assert!(rendered(&mut visual, colour_field(&key)).is_some(), "{key}");
@@ -1123,11 +1130,9 @@ async fn a_dismissed_fallback_toast_is_not_raised_again_by_a_reapply_that_falls_
     );
 }
 
-const THEMES_RAIL: &str = "library-rail-theme";
-
 fn show_themes(visual: &mut VisualTestContext) {
     press_library_button(visual);
-    click(visual, THEMES_RAIL);
+    click(visual, leak(rail_selector(Kind::Theme)));
 }
 
 #[gpui::test]
@@ -1143,14 +1148,24 @@ async fn default_marks_the_built_in_it_shows_as_in_use_and_each_swatch_names_its
         row_labels(&view, &visual),
         ["Dark, Dark", "Light, Light, In use"]
     );
-    assert!(rendered(&mut visual, "library-theme-in-use-Light").is_some());
-    assert!(rendered(&mut visual, "library-theme-in-use-Dark").is_none());
+    assert!(rendered(&mut visual, leak(theme_in_use_selector("Light"))).is_some());
+    assert!(rendered(&mut visual, leak(theme_in_use_selector("Dark"))).is_none());
 
-    hover(&mut visual, "library-theme-row-Light-accent");
+    hover(&mut visual, theme_row_part("Light", "accent"));
     visual.executor().advance_clock(Duration::from_secs(1));
     visual.run_until_parked();
 
     assert!(rendered(&mut visual, "Accent").is_some());
+}
+
+/// A part of the theme's row, as one of its swatches.
+fn theme_row_part(name: &str, part: &str) -> &'static str {
+    leak(format!("{}-{part}", theme_selector(name)))
+}
+
+/// A part of a colour group's heading.
+fn colour_group_part(group: &str, part: &str) -> &'static str {
+    leak(format!("{}-{part}", colour_group_selector(group)))
 }
 
 /// The colour of the border painted around `selector`'s box.
@@ -1174,10 +1189,10 @@ async fn a_swatch_of_the_panels_own_colour_still_has_an_edge(cx: &mut TestAppCon
     config.appearance.theme = ThemeChoice::Dark;
     let (_view, mut visual) = open_with_themes(cx, config, []);
     show_themes(&mut visual);
-    click(&mut visual, "library-theme-row-Dark");
+    click(&mut visual, theme_row("Dark"));
 
     for selector in [
-        "library-theme-row-Dark-accent",
+        theme_row_part("Dark", "accent"),
         "library-theme-preview-accent",
     ] {
         draw_again(&mut visual);
@@ -1211,24 +1226,19 @@ async fn the_library_lists_built_in_and_custom_themes_by_name(cx: &mut TestAppCo
 
     show_themes(&mut visual);
 
-    let dark = bounds_of(&mut visual, "library-theme-row-Dark");
-    let light = bounds_of(&mut visual, "library-theme-row-Light");
-    let paper = bounds_of(&mut visual, "library-theme-row-Paper");
+    let dark = bounds_of(&mut visual, theme_row("Dark"));
+    let light = bounds_of(&mut visual, theme_row("Light"));
+    let paper = bounds_of(&mut visual, theme_row("Paper"));
     assert!(dark.top() < light.top() && light.top() < paper.top());
-    assert!(rendered(&mut visual, "library-theme-in-use-Paper").is_some());
-    assert!(rendered(&mut visual, "library-theme-in-use-Dark").is_none());
-    assert!(rendered(&mut visual, "library-theme-in-use-Light").is_none());
-    assert!(rendered(&mut visual, "library-theme-row-Paper-background").is_some());
+    assert!(rendered(&mut visual, leak(theme_in_use_selector("Paper"))).is_some());
+    assert!(rendered(&mut visual, leak(theme_in_use_selector("Dark"))).is_none());
+    assert!(rendered(&mut visual, leak(theme_in_use_selector("Light"))).is_none());
+    assert!(rendered(&mut visual, theme_row_part("Paper", "background")).is_some());
 
     visual.simulate_resize(size(px(480.), px(360.)));
     visual.run_until_parked();
-    let tops = ["background", "foreground", "primary", "accent"].map(|colour| {
-        bounds_of(
-            &mut visual,
-            leak(format!("library-theme-row-Light-{colour}")),
-        )
-        .top()
-    });
+    let tops = ["background", "foreground", "primary", "accent"]
+        .map(|colour| bounds_of(&mut visual, theme_row_part("Light", colour)).top());
     assert_eq!(tops, [tops[0]; 4], "the swatches stay on one line");
 }
 
@@ -1352,7 +1362,7 @@ async fn an_invalid_chosen_theme_falls_back_and_its_toast_opens_themes(cx: &mut 
     assert_eq!(config_text(), written);
     advance_feedback_clock(&visual, Duration::from_secs(1));
     click(&mut visual, "theme-fallback-open-themes");
-    assert!(rendered(&mut visual, "library-theme-invalid-paper.json").is_some());
+    assert!(rendered(&mut visual, leak(invalid_theme_selector("paper.json"))).is_some());
 }
 
 #[gpui::test]
@@ -1377,12 +1387,12 @@ async fn opening_themes_from_a_toast_preserves_an_outside_editors_return_path(
         );
     });
     wait_until(&mut visual, |visual| {
-        rendered(visual, "system-prompt-editor").is_some()
+        rendered(visual, SYSTEM_PROMPT_EDITOR_SELECTOR).is_some()
     });
     advance_feedback_clock(&visual, Duration::from_secs(1));
 
     click(&mut visual, "theme-fallback-open-themes");
-    assert!(rendered(&mut visual, "system-prompt-editor").is_some());
+    assert!(rendered(&mut visual, SYSTEM_PROMPT_EDITOR_SELECTOR).is_some());
     press(&mut visual, "escape");
 
     assert!(
@@ -1403,7 +1413,7 @@ async fn the_invalid_themes_toast_opens_the_list_of_themes(cx: &mut TestAppConte
 
     advance_feedback_clock(&visual, Duration::from_secs(1));
     click(&mut visual, "themes-not-loaded-open-themes");
-    assert!(rendered(&mut visual, "library-theme-invalid-broken.json").is_some());
+    assert!(rendered(&mut visual, leak(invalid_theme_selector("broken.json"))).is_some());
 }
 
 #[gpui::test]
@@ -1426,7 +1436,7 @@ async fn deleting_the_chosen_theme_confirms_that_the_setting_resets_and_reapplie
     );
     assert_eq!(shown_theme(&mut visual), "Night");
     show_themes(&mut visual);
-    click(&mut visual, "library-theme-row-Night");
+    click(&mut visual, theme_row("Night"));
 
     keys(&mut visual, "delete");
     assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some());
@@ -1448,7 +1458,7 @@ async fn deleting_the_chosen_theme_confirms_that_the_setting_resets_and_reapplie
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
 
     assert!(!file.exists());
-    assert!(rendered(&mut visual, "library-theme-row-Night").is_none());
+    assert!(rendered(&mut visual, theme_row("Night")).is_none());
     let appearance = saved_config().appearance;
     assert_eq!(appearance.theme, ThemeChoice::Default);
     assert_eq!(shown_theme(&mut visual), "Light");
@@ -1471,7 +1481,7 @@ async fn a_config_write_failure_keeps_the_theme_file_and_reports_in_the_confirma
         )],
     );
     show_themes(&mut visual);
-    click(&mut visual, "library-theme-row-Paper");
+    click(&mut visual, theme_row("Paper"));
     keys(&mut visual, "delete");
     fs::write(adamantine_config::config_path(), "[unclosed").unwrap();
 
@@ -1509,17 +1519,17 @@ async fn export_uses_the_save_dialog_for_stored_and_built_in_theme_bytes(cx: &mu
             include_bytes!("../../assets/themes/dark.json").as_slice(),
         ),
     ] {
-        click(&mut visual, leak(format!("library-theme-row-{name}")));
+        click(&mut visual, theme_row(name));
         for colour in ["background", "foreground", "primary", "accent"] {
             assert!(
                 rendered(&mut visual, leak(format!("library-theme-preview-{colour}"))).is_some()
             );
         }
         if name != "Paper" {
-            assert!(rendered(&mut visual, "library-theme-delete").is_none());
-            assert!(rendered(&mut visual, "library-theme-show-in-folder").is_none());
+            assert!(rendered(&mut visual, action(Kind::Theme, Act::Delete)).is_none());
+            assert!(rendered(&mut visual, action(Kind::Theme, Act::ShowInFolder)).is_none());
         }
-        click(&mut visual, "library-theme-export");
+        click(&mut visual, action(Kind::Theme, Act::Export));
         let file = out.path().join(format!("{name}.json"));
         wait_until(&mut visual, |visual| visual.did_prompt_for_new_path());
         visual.simulate_new_path_selection(|_| Some(file.clone()));
@@ -1528,7 +1538,7 @@ async fn export_uses_the_save_dialog_for_stored_and_built_in_theme_bytes(cx: &mu
         assert_eq!(fs::read(&file).unwrap(), bytes);
     }
     advance_feedback_clock(&visual, Duration::from_secs(1));
-    assert!(rendered(&mut visual, "feedback-reveal").is_some());
+    assert!(rendered(&mut visual, FEEDBACK_REVEAL_SELECTOR).is_some());
 }
 
 #[gpui::test]
@@ -1541,8 +1551,8 @@ async fn a_theme_export_that_cannot_be_written_is_reported(cx: &mut TestAppConte
     let out = tempfile::tempdir().expect("a directory to save in");
     let unwritable = out.path().join("missing").join("light.json");
 
-    click(&mut visual, "library-theme-row-Light");
-    click(&mut visual, "library-theme-export");
+    click(&mut visual, theme_row("Light"));
+    click(&mut visual, action(Kind::Theme, Act::Export));
     wait_until(&mut visual, |visual| visual.did_prompt_for_new_path());
     visual.simulate_new_path_selection(|_| Some(unwritable.clone()));
     wait_until(&mut visual, |visual| toast_count(visual) > 0);
@@ -1568,19 +1578,19 @@ async fn an_invalid_theme_offers_folder_and_delete_through_its_detail_and_menu(
         &[("broken.json", b"not-json".to_vec())],
     );
     show_themes(&mut visual);
-    click(&mut visual, "library-theme-invalid-broken.json");
+    click(&mut visual, leak(invalid_theme_selector("broken.json")));
 
-    assert!(rendered(&mut visual, "library-theme-export").is_none());
-    assert!(rendered(&mut visual, "library-theme-delete").is_some());
-    assert!(rendered(&mut visual, "library-theme-show-in-folder").is_some());
+    assert!(rendered(&mut visual, action(Kind::Theme, Act::Export)).is_none());
+    assert!(rendered(&mut visual, action(Kind::Theme, Act::Delete)).is_some());
+    assert!(rendered(&mut visual, action(Kind::Theme, Act::ShowInFolder)).is_some());
     keys(&mut visual, "shift-f10");
     choose_from_menu(&mut visual, 1);
     assert_eq!(revealed.borrow().as_slice(), std::slice::from_ref(&file));
 
-    click(&mut visual, "library-theme-delete");
+    click(&mut visual, action(Kind::Theme, Act::Delete));
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     assert!(!file.exists());
-    assert!(rendered(&mut visual, "library-theme-invalid-broken.json").is_none());
+    assert!(rendered(&mut visual, leak(invalid_theme_selector("broken.json"))).is_none());
     advance_feedback_clock(&visual, Duration::from_secs(1));
     assert_eq!(toast_count(&mut visual), 0);
 }
@@ -1600,13 +1610,13 @@ async fn the_themes_rail_entry_scrolls_into_view_at_the_minimum_window_size(
         "shift-tab down down down down down down down down down down",
     );
 
-    let modal = bounds_of(&mut visual, "library");
-    let themes = bounds_of(&mut visual, THEMES_RAIL);
+    let modal = bounds_of(&mut visual, LIBRARY_SELECTOR);
+    let themes = bounds_of(&mut visual, leak(rail_selector(Kind::Theme)));
     assert!(
         modal.contains(&themes.bottom_right()),
         "{themes:?} outside {modal:?}"
     );
-    assert!(rendered(&mut visual, "library-theme-row-Dark").is_some());
+    assert!(rendered(&mut visual, theme_row("Dark")).is_some());
 }
 
 /// Saves `contents` as the file `file` of the data directory's themes folder, as an editor
@@ -1665,7 +1675,7 @@ async fn a_theme_file_added_while_running_appears_in_the_library_list(cx: &mut T
     let _data_dir = isolated_data_dir();
     let Opened { mut visual, .. } = open_with_theme_files(cx, Config::default(), &[]);
     show_themes(&mut visual);
-    assert!(rendered(&mut visual, "library-theme-row-Paper").is_none());
+    assert!(rendered(&mut visual, theme_row("Paper")).is_none());
 
     save_theme_file(
         "paper.json",
@@ -1673,7 +1683,7 @@ async fn a_theme_file_added_while_running_appears_in_the_library_list(cx: &mut T
     );
 
     wait_for_reload(&mut visual, |visual| {
-        rendered(visual, "library-theme-row-Paper").is_some()
+        rendered(visual, theme_row("Paper")).is_some()
     });
 }
 
@@ -1892,10 +1902,10 @@ async fn a_double_click_opens_a_custom_themes_editor_and_leaves_a_built_in(
     );
     show_themes(&mut visual);
 
-    double_click(&mut visual, "library-theme-row-Dark");
+    double_click(&mut visual, theme_row("Dark"));
     assert_eq!(editor_breadcrumb(&view, &visual), None);
 
-    double_click(&mut visual, "library-theme-row-Paper");
+    double_click(&mut visual, theme_row("Paper"));
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / Themes / Paper")
@@ -1905,7 +1915,7 @@ async fn a_double_click_opens_a_custom_themes_editor_and_leaves_a_built_in(
 /// Opens Library › Themes and the editor of the theme called `name`.
 fn edit_theme(visual: &mut VisualTestContext, name: &str) {
     show_themes(visual);
-    click(visual, leak(format!("library-theme-row-{name}")));
+    click(visual, theme_row(name));
     click(visual, action(Kind::Theme, Act::Edit));
 }
 
@@ -2111,16 +2121,17 @@ async fn the_editor_offers_no_colour_the_app_never_draws_and_keeps_those_a_file_
     ] {
         keys(&mut visual, SELECT_ALL_KEYS);
         type_text(&mut visual, &format!("{group}."));
-        let heading = leak(format!("theme-colour-group-{group}"));
+        let heading = leak(colour_group_selector(group));
         assert_eq!(rendered(&mut visual, heading), None);
         assert_eq!(
-            rendered(&mut visual, "theme-colour-group-More colours"),
+            rendered(&mut visual, leak(colour_group_selector("More colours"))),
             None
         );
     }
 
     keys(&mut visual, SELECT_ALL_KEYS);
     keys(&mut visual, "backspace");
+    assert!(rendered(&mut visual, leak(colour_group_selector("More colours"))).is_some());
     set_colour(&mut visual, "background", "#abcdef");
     save_draft(&mut visual);
     assert_eq!(
@@ -2222,7 +2233,7 @@ async fn renaming_a_theme_in_use_rewrites_its_file_under_the_new_name_and_update
     let appearance = saved_config().appearance;
     assert_eq!(appearance.theme, custom("Parchment Two"));
     assert_eq!(shown_theme(&mut visual), "Parchment Two");
-    assert!(rendered(&mut visual, "library-theme-row-Parchment Two").is_some());
+    assert!(rendered(&mut visual, theme_row("Parchment Two")).is_some());
 }
 
 #[gpui::test]
@@ -2264,7 +2275,7 @@ async fn new_starts_unnamed_in_the_window_mode_with_every_colour_derived_and_wri
         ..
     } = open_with_theme_files(cx, dark_mode(), &[]);
     show_themes(&mut visual);
-    click(&mut visual, "library-theme-row-Dark");
+    click(&mut visual, theme_row("Dark"));
 
     keys(&mut visual, NEW_ITEM_KEYS);
 
@@ -2290,7 +2301,7 @@ async fn new_starts_unnamed_in_the_window_mode_with_every_colour_derived_and_wri
         json!({ "name": "Fresh", "mode": "dark" })
     );
     assert_eq!(config_text(), written);
-    assert!(rendered(&mut visual, "library-theme-row-Fresh").is_some());
+    assert!(rendered(&mut visual, theme_row("Fresh")).is_some());
 }
 
 #[gpui::test]
@@ -2352,7 +2363,7 @@ async fn duplicating_a_built_in_copies_the_colours_it_shows_under_the_next_free_
     );
     let light = active_look(&mut visual);
     show_themes(&mut visual);
-    click(&mut visual, "library-theme-row-Light");
+    click(&mut visual, theme_row("Light"));
 
     keys(&mut visual, DUPLICATE_ITEM_KEYS);
 
@@ -2389,7 +2400,7 @@ async fn duplicating_a_custom_theme_copies_its_stored_object_as_it_is(cx: &mut T
         &[("paper.json", theme_file(paper.clone()))],
     );
     show_themes(&mut visual);
-    click(&mut visual, "library-theme-row-Paper");
+    click(&mut visual, theme_row("Paper"));
 
     click(&mut visual, action(Kind::Theme, Act::Duplicate));
     save_draft(&mut visual);
@@ -2404,7 +2415,7 @@ async fn f2_opens_the_editor_of_the_focused_theme_with_its_name_focused(cx: &mut
     let _data_dir = isolated_data_dir();
     let Opened { mut visual, .. } = open_showing_paper(cx);
     show_themes(&mut visual);
-    click(&mut visual, "library-theme-row-Paper");
+    click(&mut visual, theme_row("Paper"));
 
     keys(&mut visual, "f2");
     keys(&mut visual, SELECT_ALL_KEYS);
@@ -2482,7 +2493,7 @@ async fn filtering_colours_reveals_a_collapsed_field_and_editing_it_previews(
     click(&mut visual, filter);
     type_text(&mut visual, "PoPoVeR.BaCkGrOuNd");
     assert!(rendered(&mut visual, popover).is_some());
-    assert!(rendered(&mut visual, "theme-colour-group-App colours").is_none());
+    assert!(rendered(&mut visual, leak(colour_group_selector("App colours"))).is_none());
     assert!(rendered(&mut visual, colour_field("popover.foreground")).is_none());
     assert!(rendered(&mut visual, colour_field("background")).is_none());
 
@@ -2504,7 +2515,7 @@ async fn filtering_colours_reveals_a_collapsed_field_and_editing_it_previews(
     assert!(rendered(&mut visual, colour_field("background")).is_some());
     assert!(rendered(&mut visual, popover).is_none());
 
-    let group = "theme-colour-group-popover";
+    let group = leak(colour_group_selector("popover"));
     let position = rendered(&mut visual, filter).unwrap().center();
     let distance = rendered(&mut visual, group).unwrap().center().y - position.y;
     visual.simulate_event(ScrollEvent {
@@ -3307,14 +3318,14 @@ async fn the_group_headings_stay_in_place_whatever_their_length_and_the_filter(
     let _data_dir = isolated_data_dir();
     let Opened { mut visual, .. } = open_showing_paper(cx);
     edit_theme(&mut visual, "Paper");
-    let label = "theme-colour-group-popover-label";
+    let label = colour_group_part("popover", "label");
     let height = |visual: &mut VisualTestContext| {
-        bounds_of(visual, "theme-colour-group-popover-heading")
+        bounds_of(visual, colour_group_part("popover", "heading"))
             .size
             .height
     };
     let closed = bounds_of(&mut visual, label);
-    let other = bounds_of(&mut visual, "theme-colour-group-switch-label");
+    let other = bounds_of(&mut visual, colour_group_part("switch", "label"));
     assert_eq!(
         closed.left(),
         other.left(),

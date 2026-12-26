@@ -29,7 +29,7 @@ use adamantine_gui::panes::CHAT_SELECTOR;
 use adamantine_gui::screens::{
     ERROR_SELECTOR, ERROR_TITLE_SELECTOR, FIRST_RUN_ERROR_SELECTOR, FIRST_RUN_FORM_SELECTOR,
     FIRST_RUN_SELECTOR, QUIT_SELECTOR, SET_PASSKEY_SELECTOR, ScreenEvent, UNLOCK_ERROR_SELECTOR,
-    UNLOCK_SELECTOR, USE_PLAINTEXT_SELECTOR, WRONG_PASSKEY_MESSAGE,
+    UNLOCK_SELECTOR, USE_PLAINTEXT_SELECTOR, WRONG_PASSKEY_MESSAGE, said_line_selector,
 };
 #[cfg(unix)]
 use adamantine_gui::screens::{
@@ -78,7 +78,7 @@ async fn a_wrong_passkey_is_refused_inline_and_a_retry_unlocks(cx: &mut TestAppC
         Some(WRONG_PASSKEY_MESSAGE.to_owned())
     );
     assert_eq!(bounds_of(&mut visual, UNLOCK_ERROR_SELECTOR), slot);
-    let details = leak(format!("{UNLOCK_ERROR_SELECTOR}-line-details"));
+    let details = details_of(&said_line_selector(UNLOCK_ERROR_SELECTOR));
     assert_eq!(
         rendered(&mut visual, details),
         None,
@@ -1032,7 +1032,10 @@ async fn details_of_a_wrong_passkey_put_each_command_on_a_line_of_its_own(cx: &m
     let (view, mut visual) = open_visual_app_with(cx, startup);
     unlock_with_typed_passkey(&view, &mut visual, "a typo");
 
-    click(&mut visual, "unlock-error-line-details");
+    click(
+        &mut visual,
+        details_of(&said_line_selector(UNLOCK_ERROR_SELECTOR)),
+    );
 
     let command = cli_command(dir.path());
     let expected = FeedbackText::Report {

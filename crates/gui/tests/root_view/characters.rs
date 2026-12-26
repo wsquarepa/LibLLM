@@ -23,7 +23,7 @@ use adamantine_gui::library::character_editor::{
     CHARACTER_EDITOR_DEPTH_HINT_SELECTOR, CHARACTER_EDITOR_DEPTH_SELECTOR,
     CHARACTER_EDITOR_FIELDS_SELECTOR, CHARACTER_EDITOR_PICTURE_ERROR_SELECTOR,
     CHARACTER_EDITOR_PICTURE_SELECTOR, CharacterEditor, CharacterField,
-    alternate_greeting_selector, remove_greeting_selector,
+    alternate_greeting_selector, alternate_greeting_text_selector, remove_greeting_selector,
 };
 use adamantine_gui::library::editor::{
     EDITOR_CANCEL_SELECTOR, EDITOR_NAME_ERROR_SELECTOR, EDITOR_NAME_SELECTOR,
@@ -646,8 +646,8 @@ async fn alternate_greetings_are_added_reordered_by_keyboard_removed_and_saved_w
         ],
         "every row is labelled with its position, which follows a removal"
     );
-    assert!(rendered(&mut visual, "character-editor-alternate-greeting-2-text").is_some());
-    assert!(rendered(&mut visual, "character-editor-alternate-greeting-3-text").is_none());
+    assert!(rendered(&mut visual, leak(alternate_greeting_text_selector(2))).is_some());
+    assert!(rendered(&mut visual, leak(alternate_greeting_text_selector(3))).is_none());
     save(&mut visual);
 
     assert!(!editor_open(&view, &visual));

@@ -19,10 +19,14 @@ use crate::long_text::{LongTextEvent, LongTextField, LongTextSelectors};
 /// Short enough to show whole in its two lines in the smallest window.
 const TEMPLATE_HELP: &str =
     "{{1}} is the first word after the name, {{2..}} the second onwards, {{}} all of them.";
-const EDITOR: &str = "macro-editor";
+pub const MACRO_EDITOR_SELECTOR: &str = "macro-editor";
+pub const MACRO_EDITOR_TEMPLATE_SELECTOR: &str = "macro-editor-template";
+pub const MACRO_EDITOR_TEMPLATE_ERROR_SELECTOR: &str = "macro-editor-template-error";
+pub const MACRO_EDITOR_TEMPLATE_HELP_SELECTOR: &str = "macro-editor-template-help";
+pub const MACRO_EDITOR_ARGUMENTS_SELECTOR: &str = "macro-editor-arguments";
 const PREVIEW_MAX_ROWS: usize = 12;
 const TEMPLATE: LongTextSelectors =
-    LongTextSelectors::new("macro-editor-template", "macro-editor-expand");
+    LongTextSelectors::new(MACRO_EDITOR_TEMPLATE_SELECTOR, "macro-editor-expand");
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MacroDraft {
@@ -169,18 +173,26 @@ impl LibraryEditor for MacroEditor {
 impl Render for MacroEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let error = self.template_error.as_ref().map(|error| {
-            let selector = "macro-editor-template-error";
-            feedback_line(selector, "Template", error.to_string(), Tone::Failed)
+            feedback_line(
+                MACRO_EDITOR_TEMPLATE_ERROR_SELECTOR,
+                "Template",
+                error.to_string(),
+                Tone::Failed,
+            )
         });
         if self.template.read(cx).is_expanded() {
             let body = room().p(PADDING).child(self.template.clone());
             let notice = error.map(IntoElement::into_any_element);
-            return editor_page(EDITOR, &self.head, body, notice, None, cx);
+            return editor_page(MACRO_EDITOR_SELECTOR, &self.head, body, notice, None, cx);
         }
 
         let about_template = error.unwrap_or_else(|| {
-            let selector = "macro-editor-template-help";
-            feedback_line(selector, "Template", TEMPLATE_HELP, Tone::Quiet)
+            feedback_line(
+                MACRO_EDITOR_TEMPLATE_HELP_SELECTOR,
+                "Template",
+                TEMPLATE_HELP,
+                Tone::Quiet,
+            )
         });
         let result = result_box(&self.preview_text, "Result", |field| field, window, cx);
         let fields = v_flex()
@@ -196,7 +208,7 @@ impl Render for MacroEditor {
                     .gap_1()
                     .child(field_label("Try with arguments"))
                     .child(marked(
-                        "macro-editor-arguments",
+                        MACRO_EDITOR_ARGUMENTS_SELECTOR,
                         Input::new(&self.arguments).aria_label("Try with arguments"),
                     )),
             )
@@ -206,6 +218,13 @@ impl Render for MacroEditor {
                     .child(field_label("Result"))
                     .child(marked("macro-editor-preview", result)),
             );
-        editor_page(EDITOR, &self.head, self.head.form(fields), None, None, cx)
+        editor_page(
+            MACRO_EDITOR_SELECTOR,
+            &self.head,
+            self.head.form(fields),
+            None,
+            None,
+            cx,
+        )
     }
 }

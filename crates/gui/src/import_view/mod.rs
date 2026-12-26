@@ -37,6 +37,7 @@ use crate::tokio_bridge::{self, TokioBridgeError};
 pub const IMPORT_VIEW_SELECTOR: &str = "import-view";
 pub const IMPORT_COMMIT_SELECTOR: &str = "import-commit";
 pub const IMPORT_STATUS_SELECTOR: &str = "import-status";
+pub const ROW_LINE_SELECTOR: &str = "import-row-line";
 
 /// What a file no signature recognised says on its row.
 const NOT_RECOGNISED: &str = "Not a recognised file; choose its kind";

@@ -1718,7 +1718,7 @@ async fn a_failed_summary_regeneration_moves_no_message_and_its_details_stay_in_
                 String::new()
             )]
         );
-        click(&mut visual, leak(format!("{failure}-details")));
+        click(&mut visual, details_of(&failure));
         assert_report_text(
             &feedback,
             "The summary could not be regenerated",

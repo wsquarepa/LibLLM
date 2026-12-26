@@ -15,8 +15,8 @@ use super::{Kind, LibraryEvent, PADDING, session_count};
 use crate::dialog_controls::room;
 use crate::long_text::{LongTextField, LongTextSelectors};
 
-const EDITOR: &str = "system-prompt-editor";
-const USAGE: &str = "system-prompt-editor-usage";
+pub const SYSTEM_PROMPT_EDITOR_SELECTOR: &str = "system-prompt-editor";
+pub const SYSTEM_PROMPT_USAGE_SELECTOR: &str = "system-prompt-editor-usage";
 const BODY_SELECTORS: LongTextSelectors =
     LongTextSelectors::new("system-prompt-editor-body", "system-prompt-editor-expand");
 
@@ -160,7 +160,7 @@ impl Render for SystemPromptEditor {
         } else {
             let usage = self.usage.filter(|&usage| usage > 0).map(|usage| {
                 div()
-                    .debug_selector(|| USAGE.to_owned())
+                    .debug_selector(|| SYSTEM_PROMPT_USAGE_SELECTOR.to_owned())
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(usage_notice(usage))
@@ -173,7 +173,14 @@ impl Render for SystemPromptEditor {
             };
             self.head.form(fields.child(self.body.clone()))
         };
-        editor_page(EDITOR, &self.head, body, None, None, cx)
+        editor_page(
+            SYSTEM_PROMPT_EDITOR_SELECTOR,
+            &self.head,
+            body,
+            None,
+            None,
+            cx,
+        )
     }
 }
 

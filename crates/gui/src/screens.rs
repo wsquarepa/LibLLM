@@ -202,6 +202,11 @@ fn remember_option(
         )
 }
 
+/// Names the text in the line of a passkey form named `selector`.
+pub fn said_line_selector(selector: &str) -> String {
+    format!("{selector}-line")
+}
+
 /// The line of a passkey form named `selector`, kept for what it `said` last, whose Details are
 /// titled `title`. A wrong passkey is the title of its own Details, which say only what to do
 /// about it.
@@ -212,7 +217,7 @@ fn said_line(said: Option<SharedString>, title: &'static str, selector: &'static
             _ => (title, said.clone()),
         };
         let summary = said.lines().next().unwrap_or_default().to_owned();
-        let selector = format!("{selector}-line");
+        let selector = said_line_selector(selector);
         summed_up_line(selector, title, summary.into(), details, Tone::Failed)
     });
     kept_line(line).debug_selector(|| selector.to_owned())

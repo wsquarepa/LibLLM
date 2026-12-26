@@ -413,7 +413,7 @@ async fn a_refused_name_is_said_at_its_field_in_every_section(cx: &mut TestAppCo
                 "{kind:?}"
             );
             assert_eq!(
-                rendered(&mut visual, "library-editor-name-error-details"),
+                rendered(&mut visual, details_of(EDITOR_NAME_ERROR_SELECTOR)),
                 None,
                 "{kind:?}: a missing name has nothing more to say"
             );
@@ -440,7 +440,7 @@ async fn a_refused_name_is_said_at_its_field_in_every_section(cx: &mut TestAppCo
         let summary = name_error_summary(&view, &visual);
         assert_eq!(summary, Some("Name already in use"), "{kind:?}");
         assert!(
-            rendered(&mut visual, "library-editor-name-error-details").is_some(),
+            rendered(&mut visual, details_of(EDITOR_NAME_ERROR_SELECTOR)).is_some(),
             "{kind:?}: Details says which name"
         );
         press(&mut visual, "escape");

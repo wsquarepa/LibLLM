@@ -30,7 +30,7 @@ pub(crate) enum Tone {
 }
 
 /// Names the Details button of the line named `selector`.
-pub(crate) fn details_selector(selector: &str) -> String {
+pub fn details_selector(selector: &str) -> String {
     format!("{selector}-details")
 }
 

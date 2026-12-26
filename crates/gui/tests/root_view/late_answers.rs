@@ -45,7 +45,6 @@ use uuid::Uuid;
 use crate::support::*;
 
 const PROMPT_ID: Uuid = Uuid::from_u128(0x5a);
-const MACRO_ROW: &str = "library-macro-row-greet";
 
 /// Opens the app on an encrypted directory that `prepare` has filled, with the remembered-device
 /// toast shown, whose button opens Settings in place of every dialog. Returns the database's key.
@@ -117,9 +116,8 @@ async fn a_library_reopened_before_a_system_prompt_is_deleted_lists_the_prompts(
             .expect("the system prompt is stored");
     }
     let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
-    let row = |id| leak(format!("library-system-prompt-{id}"));
     show_section(&mut visual, Kind::SystemPrompt);
-    click(&mut visual, row(PROMPT_ID));
+    click(&mut visual, system_prompt_row(PROMPT_ID));
     press(&mut visual, "delete");
     let held = hold_write_lock();
     click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
@@ -127,8 +125,8 @@ async fn a_library_reopened_before_a_system_prompt_is_deleted_lists_the_prompts(
     press_unsettled(&mut visual, "escape");
     reopen_library(&mut visual, Kind::SystemPrompt, held);
 
-    assert_eq!(rendered(&mut visual, row(PROMPT_ID)), None);
-    assert!(rendered(&mut visual, row(kept)).is_some());
+    assert_eq!(rendered(&mut visual, system_prompt_row(PROMPT_ID)), None);
+    assert!(rendered(&mut visual, system_prompt_row(kept)).is_some());
 }
 
 #[gpui::test]
@@ -145,7 +143,7 @@ async fn a_library_reopened_before_a_macro_is_deleted_lists_the_macros(cx: &mut 
     });
     press_library_button(&mut visual);
     show_section(&mut visual, Kind::Macro);
-    click(&mut visual, MACRO_ROW);
+    click(&mut visual, macro_row("greet"));
     press(&mut visual, "delete");
     let held = hold_write_lock_of(Some(key), String::new());
     click_unsettled(&mut visual, CONFIRM_ACCEPT_SELECTOR);
@@ -154,8 +152,8 @@ async fn a_library_reopened_before_a_macro_is_deleted_lists_the_macros(cx: &mut 
     press_unsettled(&mut visual, "escape");
     reopen_library(&mut visual, Kind::Macro, held);
 
-    assert_eq!(rendered(&mut visual, MACRO_ROW), None);
-    assert!(rendered(&mut visual, "library-macro-row-part").is_some());
+    assert_eq!(rendered(&mut visual, macro_row("greet")), None);
+    assert!(rendered(&mut visual, macro_row("part")).is_some());
 }
 
 /// Stores a group of Ada and Bob, as the session the app opens on.

@@ -2286,7 +2286,7 @@ async fn a_long_name_is_cut_and_the_token_count_beside_it_never_is(cx: &mut Test
     });
     draw_again(&mut visual);
 
-    let chip = bounds_of(&mut visual, "chat-attachment-0");
+    let chip = bounds_of(&mut visual, leak(thumbnail_selector(0)));
     let count = bounds_of(&mut visual, "chat-attachment-0-count");
     let short = bounds_of(&mut visual, "chat-attachment-1-count");
     assert_eq!(count.size, short.size);
@@ -2368,7 +2368,7 @@ async fn many_files_scroll_inside_the_card_which_keeps_send_in_the_window(cx: &m
         draw_again(&mut visual);
         draw_again(&mut visual);
         assert!(thumbnail_focused(&view, &mut visual, 0), "{window:?}");
-        let first = bounds_of(&mut visual, "chat-attachment-0");
+        let first = bounds_of(&mut visual, leak(thumbnail_selector(0)));
         assert!(
             first.top() >= files.top() && first.bottom() <= files.bottom(),
             "{window:?} the focused file is in view: {first:?} {files:?}"
@@ -2409,7 +2409,7 @@ async fn the_files_room_shows_a_refusal_once_as_it_comes_and_once_as_reading_end
     }
 
     assert_eq!(thumbnails(&view, &visual), ["slow.md, Reading\u{2026}"]);
-    let first = bounds_of(&mut visual, "chat-attachment-0");
+    let first = bounds_of(&mut visual, leak(thumbnail_selector(0)));
     assert!(first.top() >= room.top(), "the user scrolled up: {first:?}");
     drop(held_count);
     wait_until(&mut visual, |visual| {

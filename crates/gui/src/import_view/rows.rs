@@ -7,7 +7,8 @@ use gpui_component::{ActiveTheme as _, Disableable as _, StyledExt as _, h_flex,
 
 use super::{
     IMPORT_COMMIT_SELECTOR, IMPORT_STATUS_SELECTOR, IMPORT_VIEW_SELECTOR, ImportRow, ImportView,
-    Phase, Row, RowState, State, collision_select_selector, kind_select_selector, row_selector,
+    Phase, ROW_LINE_SELECTOR, Row, RowState, State, collision_select_selector,
+    kind_select_selector, row_selector,
 };
 use crate::dialog_controls::{CONTROL_SIZE, footer_bar, page};
 use crate::feedback_line::{Tone, cut_line, summed_up_line};
@@ -131,7 +132,7 @@ impl ImportView {
             }
             _ => detail.clone(),
         };
-        let line = summed_up_line("import-row-line", title, detail, report, tone).two_lines();
+        let line = summed_up_line(ROW_LINE_SELECTOR, title, detail, report, tone).two_lines();
         h_flex()
             .id(SharedString::from(row_selector(index, item)))
             .debug_selector(move || row_selector(index, item))

@@ -297,7 +297,7 @@ async fn settings_in_place_of_the_library_ends_its_theme_preview(cx: &mut TestAp
     let configured = window_colour(&mut visual);
     press_library_button(&mut visual);
     click(&mut visual, leak(rail_selector(Kind::Theme)));
-    click(&mut visual, "library-theme-row-Dark");
+    click(&mut visual, theme_row("Dark"));
     click(&mut visual, action(Kind::Theme, Act::Duplicate));
     assert_ne!(window_colour(&mut visual), configured);
 

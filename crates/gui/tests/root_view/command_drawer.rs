@@ -30,6 +30,9 @@ use crate::fake_servers::*;
 use crate::support::*;
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::library::editor::EDITOR_NAME_SELECTOR;
+use adamantine_gui::library::macro_editor::{
+    MACRO_EDITOR_SELECTOR, MACRO_EDITOR_TEMPLATE_SELECTOR,
+};
 use adamantine_gui::library::{Kind, NEW_SELECTOR as LIBRARY_NEW_SELECTOR, rail_selector};
 
 /// Replaces the whole of the focused composer's text with `text`, as selecting it and typing does.
@@ -959,7 +962,7 @@ async fn the_next_drawer_lists_what_the_library_saved_deleted_and_imported(
 
     click(&mut visual, LIBRARY_NEW_SELECTOR);
     type_into_focus(&mut visual, "second");
-    click(&mut visual, "macro-editor-template");
+    click(&mut visual, MACRO_EDITOR_TEMPLATE_SELECTOR);
     type_into_focus(&mut visual, "Two");
     press(&mut visual, SAVE_DRAFT_KEYS);
     press(&mut visual, "escape");
@@ -968,7 +971,7 @@ async fn the_next_drawer_lists_what_the_library_saved_deleted_and_imported(
 
     click(&mut visual, LIBRARY_BUTTON_SELECTOR);
     click(&mut visual, leak(rail_selector(Kind::Macro)));
-    click(&mut visual, "library-macro-row-first");
+    click(&mut visual, macro_row("first"));
     press(&mut visual, "delete");
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     press(&mut visual, "escape");
@@ -1079,7 +1082,7 @@ async fn without_macros_the_list_offers_new_macro_which_returns_to_the_composer(
     press_enter(&mut visual);
     settle_stored_work(&mut visual);
     assert!(
-        rendered(&mut visual, "macro-editor").is_some(),
+        rendered(&mut visual, MACRO_EDITOR_SELECTOR).is_some(),
         "a new draft"
     );
     assert!(!drawer_open(&view, &visual));
@@ -1096,7 +1099,7 @@ async fn without_macros_the_list_offers_new_macro_which_returns_to_the_composer(
     press(&mut visual, "tab");
     click(&mut visual, EDITOR_NAME_SELECTOR);
     type_into_focus(&mut visual, "welcome");
-    click(&mut visual, "macro-editor-template");
+    click(&mut visual, MACRO_EDITOR_TEMPLATE_SELECTOR);
     type_into_focus(&mut visual, "Welcome {{}}!");
     press(&mut visual, SAVE_DRAFT_KEYS);
 
@@ -1124,7 +1127,7 @@ async fn clicking_new_macro_opens_the_library_at_a_new_draft(cx: &mut TestAppCon
 
     click(&mut visual, leak(drawer_row_selector(NEW_MACRO_LABEL)));
 
-    assert!(rendered(&mut visual, "macro-editor").is_some());
+    assert!(rendered(&mut visual, MACRO_EDITOR_SELECTOR).is_some());
     assert!(!library_closed(&view, &visual));
 }
 

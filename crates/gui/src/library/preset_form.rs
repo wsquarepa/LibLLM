@@ -234,11 +234,16 @@ fn unseen_value(value: &str) -> Option<String> {
     (!counted.is_empty()).then(|| counted.join(", "))
 }
 
+/// Names what is said beside the field named `field` while its value shows as an empty box.
+pub fn blank_note_selector(field: &str) -> String {
+    format!("{field}-blank")
+}
+
 /// `label` over the field named `selector` that holds `value`, saying beside it what a value holds
 /// that shows as an empty box.
 pub(super) fn value_label(label: Div, selector: &str, value: &str, cx: &App) -> Div {
     let muted = cx.theme().muted_foreground;
-    let selector = format!("{selector}-blank");
+    let selector = blank_note_selector(selector);
     let unseen = unseen_value(value).map(|unseen| {
         div()
             .debug_selector(move || selector)

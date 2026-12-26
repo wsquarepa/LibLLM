@@ -24,7 +24,7 @@ use adamantine_gui::settings_modal::{
     INDEX_UNAVAILABLE_NOTE, NOTICE_SELECTOR, REBUILD_INDEX_SELECTOR, REPLACE_DATABASE_SELECTOR,
     Row, SEARCH_SELECTOR, Section, VERIFY_SELECTOR, backup_point_date_selector,
     backup_point_selector, backup_point_status_selector, number_selector, restore_selector,
-    section_selector, settings_row_selector, settings_status_selector,
+    section_selector, settings_note_selector, settings_row_selector, settings_status_selector,
 };
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{Bounds, Entity, Pixels, Size, TestAppContext, VisualTestContext, point, px, size};
@@ -867,7 +867,7 @@ async fn a_passkey_change_matching_neither_passkey_is_a_sticky_toast_opening_the
     assert_eq!(
         rendered(
             &mut visual,
-            leak(format!("settings-note-{INDEX_UNAVAILABLE_NOTE}"))
+            leak(settings_note_selector(INDEX_UNAVAILABLE_NOTE))
         ),
         None,
         "no row adds a line for it"

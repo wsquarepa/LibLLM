@@ -22,8 +22,8 @@ use adamantine_gui::confirm::{
 };
 use adamantine_gui::import_view::{
     IMPORT_COMMIT_SELECTOR, IMPORT_DROP_OVERLAY_SELECTOR, IMPORT_VIEW_SELECTOR, ImportRow,
-    RowState, collision_option_selector, collision_select_selector, kind_option_selector,
-    kind_select_selector, row_selector,
+    ROW_LINE_SELECTOR, RowState, collision_option_selector, collision_select_selector,
+    kind_option_selector, kind_select_selector, row_selector,
 };
 use adamantine_gui::keyboard::{DUPLICATE_ITEM_KEYS, NEW_ITEM_KEYS};
 use adamantine_gui::launch::{self, Startup, Target};
@@ -50,7 +50,6 @@ use tokio::runtime::Runtime;
 use crate::fake_servers::*;
 use crate::support::*;
 
-const ROW_DETAILS_SELECTOR: &str = "import-row-line-details";
 const DROP_LABEL_SELECTOR: &str = "import-drop-label";
 /// A PNG picture of one pixel, which holds no character card.
 const PLAIN_PICTURE: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\
@@ -502,7 +501,7 @@ async fn a_world_book_says_what_it_leaves_out_before_and_after_it_is_stored(
     );
     draw_next_frame(&mut visual);
     assert!(
-        rendered(&mut visual, ROW_DETAILS_SELECTOR).is_none(),
+        rendered(&mut visual, details_of(ROW_LINE_SELECTOR)).is_none(),
         "the whole line fits"
     );
 }
@@ -528,7 +527,7 @@ async fn a_line_that_does_not_fit_its_row_has_details_whether_or_not_the_row_fai
     );
     // Whether the line was cut is known once a frame has drawn it.
     draw_next_frame(&mut visual);
-    assert!(rendered(&mut visual, ROW_DETAILS_SELECTOR).is_some());
+    assert!(rendered(&mut visual, details_of(ROW_LINE_SELECTOR)).is_some());
 }
 
 const DAMAGED: &str = "This file is damaged: it is not valid JSON";
@@ -579,7 +578,7 @@ async fn a_row_says_plainly_why_a_file_cannot_be_imported_and_keeps_the_rest_for
             "{name}"
         );
         if !in_details.is_empty() {
-            click(&mut visual, ROW_DETAILS_SELECTOR);
+            click(&mut visual, details_of(ROW_LINE_SELECTOR));
             assert_report_text(&shown, "Not imported", &[name, in_details]);
         }
     }
@@ -945,7 +944,7 @@ async fn import_in_macros_lists_the_stored_macro(cx: &mut TestAppContext) {
         Some("Hello {{1}}".to_owned())
     );
     assert!(
-        rendered(&mut visual, "library-macro-row-greet").is_some(),
+        rendered(&mut visual, macro_row("greet")).is_some(),
         "the list shows the imported Macro"
     );
 }
@@ -2766,7 +2765,7 @@ async fn an_import_lists_the_new_item_in_the_open_library_list_of_each_preset_an
                     .into_iter()
                     .find(|prompt| prompt.name == name)
                     .expect("the prompt is stored");
-                let row = leak(format!("library-system-prompt-{}", stored.id));
+                let row = system_prompt_row(stored.id);
                 wait_until(&mut visual, |visual| rendered(visual, row).is_some());
             }
             _ => wait_until(&mut visual, |visual| {

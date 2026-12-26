@@ -22,7 +22,8 @@ use adamantine_gui::screens::UNLOCK_SELECTOR;
 use adamantine_gui::settings_modal::{
     CLOSE_SELECTOR, FORGET_DEVICE_SELECTOR, OS_SIGN_IN_INSTALL_SELECTOR,
     OS_SIGN_IN_MANUAL_STEPS_SELECTOR, OS_SIGN_IN_SELECTOR, OsSignIn, Row, Section,
-    settings_row_selector, settings_status_selector,
+    settings_description_selector, settings_note_selector, settings_row_selector,
+    settings_status_selector,
 };
 use gpui::{Entity, Pixels, TestAppContext, VisualTestContext, WindowHandle};
 use gpui_component::Root;
@@ -264,8 +265,10 @@ async fn the_os_sign_in_row_sits_below_the_remembered_device_with_what_it_stops(
         assert!(
             rendered(
                 &mut visual,
-                "settings-description-Asks you to sign in to your system before using the \
+                leak(settings_description_selector(
+                    "Asks you to sign in to your system before using the \
                  remembered key. Other programs can still read your keyring."
+                ))
             )
             .is_some()
         );
@@ -298,7 +301,7 @@ async fn the_os_sign_in_row_is_locked_with_its_reason_when_the_check_cannot_run(
         "the reason is drawn in the row, in place of its description"
     );
     assert_eq!(
-        rendered(&mut visual, leak(format!("settings-note-{NO_AGENT}"))),
+        rendered(&mut visual, leak(settings_note_selector(NO_AGENT))),
         None,
         "no line is added to the row"
     );

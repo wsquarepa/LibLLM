@@ -32,7 +32,8 @@ use super::{
     SHOW_THINKING_SELECTOR, SettingsEvent, SettingsModal, TEST_CONNECTION_SELECTOR,
     THEME_SELECT_EDIT_SELECTOR, THEME_SELECTOR, TLS_SELECTOR, dismissed_templates_title,
     preset_edit_selector, preset_select_selector, prompt_expand_selector, prompt_reset_selector,
-    settings_row_selector, settings_status_selector,
+    settings_description_selector, settings_note_selector, settings_row_selector,
+    settings_status_selector,
 };
 use crate::app_view::feedback::show_in_folder_button;
 use crate::feedback_line::{FeedbackLine, Tone, feedback_line};
@@ -190,7 +191,7 @@ fn line(
                         .children((!description.is_empty()).then(|| {
                             let described = description.clone();
                             div()
-                                .debug_selector(move || format!("settings-description-{described}"))
+                                .debug_selector(move || settings_description_selector(&described))
                                 .when(status.is_some(), |text| text.invisible())
                                 .text_size(SUPPORTING_SIZE)
                                 .line_height(SUPPORTING_LINE_HEIGHT)
@@ -218,7 +219,7 @@ fn note(text: impl Into<SharedString>, cx: &App) -> AnyElement {
     let text = text.into();
     let selected = text.clone();
     div()
-        .debug_selector(move || format!("settings-note-{selected}"))
+        .debug_selector(move || settings_note_selector(&selected))
         .text_size(SECONDARY_SIZE)
         .text_color(cx.theme().muted_foreground)
         .child(text)

@@ -28,9 +28,12 @@ use adamantine_gui::library::context_editor::CONTEXT_EDITOR_EXPAND_SELECTOR;
 use adamantine_gui::library::editor::{EDITOR_CANCEL_SELECTOR, EDITOR_SAVE_SELECTOR};
 use adamantine_gui::library::importing::IMPORT_BACK_SELECTOR;
 use adamantine_gui::library::instruct_editor::INSTRUCT_SEQUENCES_AS_STOP_STRINGS_SELECTOR;
+use adamantine_gui::library::items::macro_row_selector;
 use adamantine_gui::library::reasoning_editor::REASONING_EDITOR_SUFFIX_SELECTOR;
 use adamantine_gui::library::regex_editor::REGEX_EDITOR_PREVIEW_SELECTOR;
 use adamantine_gui::library::sampling_editor::parameter_selector;
+use adamantine_gui::library::theme_colours::colour_group_selector;
+use adamantine_gui::library::theme_list::theme_selector;
 use adamantine_gui::library::turn_prompt_preview::TURN_PROMPT_PREVIEW_TOKENS_SELECTOR;
 use adamantine_gui::library::world_book_editor::{
     ENTRY_DEPTH_SELECTOR, ENTRY_EXPAND_SELECTOR, ENTRY_ORDER_SELECTOR, NEW_ENTRY_SELECTOR,
@@ -322,11 +325,10 @@ fn resize(visual: &mut VisualTestContext, to: Size<Pixels>) {
 
 /// The row of an object that goes by its name.
 fn named_row(kind: Kind) -> String {
-    let section = match kind {
-        Kind::Theme => "theme",
-        _ => "macro",
-    };
-    format!("library-{section}-row-{}", stored_name(kind))
+    match kind {
+        Kind::Theme => theme_selector(stored_name(kind)),
+        _ => macro_row_selector(stored_name(kind)),
+    }
 }
 
 fn has_preview(kind: Kind) -> bool {
@@ -358,7 +360,7 @@ fn last_fields(kind: Kind) -> Vec<&'static str> {
         Kind::WorldBook => vec![NEW_ENTRY_SELECTOR],
         Kind::SystemPrompt => vec!["system-prompt-editor-expand"],
         Kind::Macro => vec!["macro-editor-preview"],
-        Kind::Theme => vec!["theme-colour-group-App colours"],
+        Kind::Theme => vec![leak(colour_group_selector("App colours"))],
     }
 }
 

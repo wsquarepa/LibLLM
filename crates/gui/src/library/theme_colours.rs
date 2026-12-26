@@ -256,7 +256,7 @@ impl Render for ThemeColours {
                     || fields
                         .iter()
                         .any(|field| field.read(cx).is_focused(window, cx));
-                let selector = format!("theme-colour-group-{}", group.name);
+                let selector = colour_group_selector(group.name);
                 let arrow = (!forced_open).then_some(if expanded {
                     IconName::ChevronUp
                 } else {
@@ -348,10 +348,15 @@ fn group_heading(selector: &str, arrow: Option<IconName>, label: SharedString) -
         .child(div().debug_selector(move || name).child(label))
 }
 
+/// Names the group or section of colours called `name` so headless tests can find it.
+pub fn colour_group_selector(name: &str) -> String {
+    format!("theme-colour-group-{name}")
+}
+
 fn section(label: &'static str) -> gpui::Stateful<gpui::Div> {
     v_flex()
         .id(label)
-        .debug_selector(move || format!("theme-colour-group-{label}"))
+        .debug_selector(move || colour_group_selector(label))
         .role(Role::Group)
         .aria_label(label)
         .gap_2()

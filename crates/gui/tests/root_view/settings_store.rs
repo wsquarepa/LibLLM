@@ -308,7 +308,7 @@ impl OutsideChange {
         }
         press_library_button(visual);
         click(visual, leak(rail_selector(Kind::Theme)));
-        click(visual, "library-theme-row-Paper");
+        click(visual, theme_row("Paper"));
         match self {
             Self::DeleteChosenTheme => keys(visual, "delete"),
             Self::RenameChosenTheme => {

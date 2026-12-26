@@ -28,8 +28,13 @@ use adamantine_gui::library::editing::{BREADCRUMB_SELECTOR, EDITOR_BACK_SELECTOR
 use adamantine_gui::library::editor::{
     EDITOR_CANCEL_SELECTOR, EDITOR_NAME_ERROR_SELECTOR, EDITOR_NAME_SELECTOR,
 };
-use adamantine_gui::library::macro_editor::MacroEditor;
-use adamantine_gui::library::system_prompt_editor::SystemPromptEditorStart;
+use adamantine_gui::library::macro_editor::{
+    MACRO_EDITOR_ARGUMENTS_SELECTOR, MACRO_EDITOR_SELECTOR, MACRO_EDITOR_TEMPLATE_ERROR_SELECTOR,
+    MACRO_EDITOR_TEMPLATE_HELP_SELECTOR, MACRO_EDITOR_TEMPLATE_SELECTOR, MacroEditor,
+};
+use adamantine_gui::library::system_prompt_editor::{
+    SYSTEM_PROMPT_EDITOR_SELECTOR, SYSTEM_PROMPT_USAGE_SELECTOR, SystemPromptEditorStart,
+};
 use adamantine_gui::library::{
     BACK_SELECTOR as LIBRARY_BACK_SELECTOR,
     CHANGE_PICTURE_SELECTOR as LIBRARY_CHANGE_PICTURE_SELECTOR,
@@ -41,6 +46,7 @@ use adamantine_gui::library::{
     object_selector, rail_count_selector, rail_selector,
 };
 use adamantine_gui::portrait::PortraitId;
+use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
 use adamantine_gui::sidebar::LIBRARY_BUTTON_SELECTOR;
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
@@ -457,7 +463,7 @@ async fn every_kind_draws_its_detail_actions_alike_with_delete_at_the_far_right(
         ),
         (
             Kind::Theme,
-            "library-theme-row-Paper",
+            theme_row("Paper"),
             &[
                 Act::Edit,
                 Act::Duplicate,
@@ -1647,7 +1653,7 @@ async fn system_prompt_drafts_create_validate_and_rename_in_place(cx: &mut TestA
     wait_until(&mut visual, |visual| {
         rail_labels(&view, visual)[3] == "System prompts, 2"
     });
-    click(&mut visual, "library-rail-system-prompt");
+    click(&mut visual, leak(rail_selector(Kind::SystemPrompt)));
     click(&mut visual, LIBRARY_NEW_SELECTOR);
     let body = bounds_of(&mut visual, "system-prompt-editor-body");
     keys(&mut visual, SAVE_DRAFT_KEYS);
@@ -1669,7 +1675,7 @@ async fn system_prompt_drafts_create_validate_and_rename_in_place(cx: &mut TestA
     type_text(&mut visual, "**Speak plainly.**");
     keys(&mut visual, SAVE_DRAFT_KEYS);
     wait_until(&mut visual, |visual| {
-        rendered(visual, "system-prompt-editor").is_none()
+        rendered(visual, SYSTEM_PROMPT_EDITOR_SELECTOR).is_none()
     });
     let created = stored_database()
         .list_system_prompts()
@@ -1690,13 +1696,13 @@ async fn system_prompt_drafts_create_validate_and_rename_in_place(cx: &mut TestA
     wait_until(&mut visual, |visual| rendered(visual, row).is_some());
     click(&mut visual, row);
     keys(&mut visual, "f2");
-    assert!(rendered(&mut visual, PROMPT_USAGE).is_some());
+    assert!(rendered(&mut visual, SYSTEM_PROMPT_USAGE_SELECTOR).is_some());
     click(&mut visual, EDITOR_NAME_SELECTOR);
     keys(&mut visual, SELECT_ALL_KEYS);
     type_text(&mut visual, "Directions revised");
     keys(&mut visual, SAVE_DRAFT_KEYS);
     wait_until(&mut visual, |visual| {
-        rendered(visual, "system-prompt-editor").is_none()
+        rendered(visual, SYSTEM_PROMPT_EDITOR_SELECTOR).is_none()
     });
     assert_eq!(
         stored_database()
@@ -1709,14 +1715,6 @@ async fn system_prompt_drafts_create_validate_and_rename_in_place(cx: &mut TestA
         stored_database().session_system_prompt("plain").unwrap().id,
         created.id
     );
-}
-
-const PROMPT_EDITOR: &str = "system-prompt-editor";
-const PROMPT_USAGE: &str = "system-prompt-editor-usage";
-const PROMPT_DELETE: &str = "library-system-prompt-delete";
-
-fn system_prompt_row(id: Uuid) -> &'static str {
-    leak(format!("library-system-prompt-{id}"))
 }
 
 #[expect(clippy::unwrap_used, reason = "test fixture must seed the prompt link")]
@@ -1753,7 +1751,7 @@ async fn a_built_in_prompts_editor_has_no_name_field_and_says_who_a_save_changes
         Some("Library / System prompts / Assistant")
     );
     assert_eq!(rendered(&mut visual, EDITOR_NAME_SELECTOR), None);
-    let usage = bounds_of(&mut visual, PROMPT_USAGE);
+    let usage = bounds_of(&mut visual, SYSTEM_PROMPT_USAGE_SELECTOR);
     assert!(usage.bottom() <= bounds_of(&mut visual, "system-prompt-editor-body").top());
 }
 
@@ -1795,14 +1793,14 @@ async fn system_prompt_list_filters_and_delete_relinks_plain_and_group_sessions(
     ]
     .map(|id| bounds_of(&mut visual, system_prompt_row(id)).top());
     assert!(order.windows(2).all(|pair| pair[0] < pair[1]));
-    assert!(rendered(&mut visual, PROMPT_DELETE).is_none());
+    assert!(rendered(&mut visual, action(Kind::SystemPrompt, Act::Delete)).is_none());
 
     keys(&mut visual, filter_shortcut());
     type_text(&mut visual, "ALP");
     assert!(rendered(&mut visual, system_prompt_row(other)).is_none());
     click(&mut visual, system_prompt_row(id));
     keys(&mut visual, "shift-f10");
-    assert!(rendered(&mut visual, "row-menu").is_some());
+    assert!(rendered(&mut visual, ROW_MENU_SELECTOR).is_some());
     keys(&mut visual, "escape delete");
     assert_eq!(
         shown.borrow().last(),
@@ -1818,7 +1816,7 @@ async fn system_prompt_list_filters_and_delete_relinks_plain_and_group_sessions(
     assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_none());
     assert!(stored_database().load_system_prompt(id).is_ok());
 
-    click(&mut visual, PROMPT_DELETE);
+    click(&mut visual, action(Kind::SystemPrompt, Act::Delete));
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
     wait_until(&mut visual, |visual| {
         rendered(visual, system_prompt_row(id)).is_none()
@@ -1858,14 +1856,14 @@ async fn system_prompt_keyboard_drafts_and_expanded_body_preserve_the_unsaved_gu
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / System prompts / Assistant (copy)")
     );
-    assert!(rendered(&mut visual, PROMPT_USAGE).is_none());
+    assert!(rendered(&mut visual, SYSTEM_PROMPT_USAGE_SELECTOR).is_none());
     keys(&mut visual, "escape");
     keys(&mut visual, NEW_ITEM_KEYS);
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / System prompts / New system prompt")
     );
-    assert!(rendered(&mut visual, PROMPT_USAGE).is_none());
+    assert!(rendered(&mut visual, SYSTEM_PROMPT_USAGE_SELECTOR).is_none());
     click(&mut visual, "system-prompt-editor-body");
     type_text(&mut visual, "Keep this draft.");
     keys(
@@ -1923,7 +1921,7 @@ async fn a_system_prompt_editor_asked_for_while_the_library_edits_says_why_it_di
     let shown = capture_feedback(cx);
     click(&mut visual, leak(rail_selector(Kind::SystemPrompt)));
     click(&mut visual, LIBRARY_NEW_SELECTOR);
-    assert!(rendered(&mut visual, PROMPT_EDITOR).is_some());
+    assert!(rendered(&mut visual, SYSTEM_PROMPT_EDITOR_SELECTOR).is_some());
 
     view.update(&mut visual, |view, cx| {
         view.open_system_prompt_editor(
@@ -2014,7 +2012,7 @@ async fn a_system_prompt_editor_asked_for_a_deleted_prompt_says_it_no_longer_exi
     open_stale(&mut visual);
     wait_until(&mut visual, |_| !shown.borrow().is_empty());
     assert_toast_text(&shown, "The system prompt no longer exists");
-    assert!(rendered(&mut visual, PROMPT_EDITOR).is_none());
+    assert!(rendered(&mut visual, SYSTEM_PROMPT_EDITOR_SELECTOR).is_none());
 }
 
 #[gpui::test]
@@ -2039,7 +2037,7 @@ async fn a_system_prompt_copy_opened_from_chat_returns_its_new_id_after_save(
         );
     });
     wait_until(&mut visual, |visual| {
-        rendered(visual, PROMPT_EDITOR).is_some()
+        rendered(visual, SYSTEM_PROMPT_EDITOR_SELECTOR).is_some()
     });
     keys(&mut visual, SAVE_DRAFT_KEYS);
     wait_until(&mut visual, |_| saved.get().is_some());
@@ -2057,33 +2055,33 @@ async fn macro_draft_creates_and_edits_a_stored_macro(cx: &mut TestAppContext) {
     let (startup, _) = library_startup();
     let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
 
-    click(&mut visual, "library-rail-macro");
+    click(&mut visual, leak(rail_selector(Kind::Macro)));
     click(&mut visual, LIBRARY_NEW_SELECTOR);
     type_text(&mut visual, "welcome");
-    click(&mut visual, "macro-editor-template");
+    click(&mut visual, MACRO_EDITOR_TEMPLATE_SELECTOR);
     type_text(&mut visual, "Welcome {{}}!");
     keys(&mut visual, SAVE_DRAFT_KEYS);
 
-    assert!(rendered(&mut visual, "library-macro-row-welcome").is_some());
-    click(&mut visual, "library-macro-row-welcome");
+    assert!(rendered(&mut visual, macro_row("welcome")).is_some());
+    click(&mut visual, macro_row("welcome"));
     keys(&mut visual, "f2");
     assert!(rendered(&mut visual, EDITOR_NAME_SELECTOR).is_some());
     keys(&mut visual, SELECT_ALL_KEYS);
     type_text(&mut visual, "Welcome");
     keys(&mut visual, SAVE_DRAFT_KEYS);
-    assert!(rendered(&mut visual, "library-macro-row-Welcome").is_some());
+    assert!(rendered(&mut visual, macro_row("Welcome")).is_some());
 
     let stored = stored_database().find_macro("welcome").unwrap().unwrap();
     assert_eq!(stored.name, "Welcome");
     assert_eq!(stored.template, "Welcome {{}}!");
 
-    click(&mut visual, "library-macro-row-Welcome");
+    click(&mut visual, macro_row("Welcome"));
     keys(&mut visual, "f2");
-    click(&mut visual, "macro-editor-arguments");
+    click(&mut visual, MACRO_EDITOR_ARGUMENTS_SELECTOR);
     type_text(&mut visual, "sample");
     keys(&mut visual, "escape");
     assert!(!guard_open(&mut visual));
-    assert!(rendered(&mut visual, "macro-editor").is_none());
+    assert!(rendered(&mut visual, MACRO_EDITOR_SELECTOR).is_none());
 }
 
 #[gpui::test]
@@ -2102,18 +2100,21 @@ async fn renaming_a_macro_onto_another_macros_name_in_any_case_is_refused_at_the
     }
     let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
 
-    click(&mut visual, "library-rail-macro");
-    click(&mut visual, "library-macro-row-greet");
+    click(&mut visual, leak(rail_selector(Kind::Macro)));
+    click(&mut visual, macro_row("greet"));
     keys(&mut visual, "f2");
     assert!(rendered(&mut visual, EDITOR_NAME_SELECTOR).is_some());
     keys(&mut visual, SELECT_ALL_KEYS);
     type_text(&mut visual, "tRANSLATE");
-    let below = bounds_of(&mut visual, "macro-editor-arguments");
+    let below = bounds_of(&mut visual, MACRO_EDITOR_ARGUMENTS_SELECTOR);
     keys(&mut visual, SAVE_DRAFT_KEYS);
 
-    assert_eq!(bounds_of(&mut visual, "macro-editor-arguments"), below);
+    assert_eq!(
+        bounds_of(&mut visual, MACRO_EDITOR_ARGUMENTS_SELECTOR),
+        below
+    );
     assert!(rendered(&mut visual, EDITOR_NAME_ERROR_SELECTOR).is_some());
-    assert!(rendered(&mut visual, "macro-editor").is_some());
+    assert!(rendered(&mut visual, MACRO_EDITOR_SELECTOR).is_some());
     let stored = |name| {
         stored_database()
             .find_macro(name)
@@ -2154,7 +2155,7 @@ async fn macros_list_filters_marks_invalid_templates_and_offers_keyboard_actions
         &mut visual,
         "shift-tab down down down down down down down down down",
     );
-    assert!(rendered(&mut visual, "library-macro-row-Alpha").is_some());
+    assert!(rendered(&mut visual, macro_row("Alpha")).is_some());
     assert_eq!(
         row_labels(&view, &visual),
         ["Alpha, First", "broken, {{0}}, Invalid", "zeta, Last"]
@@ -2163,11 +2164,11 @@ async fn macros_list_filters_marks_invalid_templates_and_offers_keyboard_actions
     type_text(&mut visual, "BROK");
     assert_eq!(row_labels(&view, &visual), ["broken, {{0}}, Invalid"]);
     assert!(rendered(&mut visual, "library-macro-template-error").is_some());
-    click(&mut visual, "library-macro-row-broken");
+    click(&mut visual, macro_row("broken"));
     keys(&mut visual, "shift-f10");
-    assert!(rendered(&mut visual, "row-menu").is_some());
+    assert!(rendered(&mut visual, ROW_MENU_SELECTOR).is_some());
     keys(&mut visual, "escape");
-    assert!(rendered(&mut visual, "library-macro-row-broken").is_some());
+    assert!(rendered(&mut visual, macro_row("broken")).is_some());
     keys(&mut visual, "delete");
     assert!(rendered(&mut visual, CONFIRM_ACCEPT_SELECTOR).is_some());
     activate_focused(&mut visual);
@@ -2175,7 +2176,7 @@ async fn macros_list_filters_marks_invalid_templates_and_offers_keyboard_actions
     assert!(stored_database().find_macro("broken").unwrap().is_some());
     keys(&mut visual, "delete");
     click(&mut visual, CONFIRM_ACCEPT_SELECTOR);
-    assert!(rendered(&mut visual, "library-macro-row-broken").is_none());
+    assert!(rendered(&mut visual, macro_row("broken")).is_none());
     assert!(stored_database().find_macro("broken").unwrap().is_none());
 }
 
@@ -2192,9 +2193,9 @@ async fn macro_duplicate_opens_an_unsaved_copy_under_the_first_free_name(cx: &mu
     drop(db);
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
 
-    click(&mut visual, "library-rail-macro");
-    assert!(rendered(&mut visual, "library-macro-row-greet").is_some());
-    click(&mut visual, "library-macro-row-greet");
+    click(&mut visual, leak(rail_selector(Kind::Macro)));
+    assert!(rendered(&mut visual, macro_row("greet")).is_some());
+    click(&mut visual, macro_row("greet"));
     keys(&mut visual, DUPLICATE_ITEM_KEYS);
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),
@@ -2207,16 +2208,16 @@ async fn macro_duplicate_opens_an_unsaved_copy_under_the_first_free_name(cx: &mu
             .is_none()
     );
     keys(&mut visual, SAVE_DRAFT_KEYS);
-    assert!(rendered(&mut visual, "library-macro-row-greet-copy").is_some());
+    assert!(rendered(&mut visual, macro_row("greet-copy")).is_some());
 
-    click(&mut visual, "library-macro-row-greet");
-    click(&mut visual, "library-macro-duplicate");
+    click(&mut visual, macro_row("greet"));
+    click(&mut visual, action(Kind::Macro, Act::Duplicate));
     assert_eq!(
         editor_breadcrumb(&view, &visual).as_deref(),
         Some("Library / Macros / greet-copy-2")
     );
     keys(&mut visual, SAVE_DRAFT_KEYS);
-    assert!(rendered(&mut visual, "library-macro-row-greet-copy-2").is_some());
+    assert!(rendered(&mut visual, macro_row("greet-copy-2")).is_some());
     let stored = stored_database()
         .find_macro("greet-copy-2")
         .unwrap()
@@ -2238,7 +2239,7 @@ async fn macro_editor_refuses_invalid_values_and_previews_sample_arguments(
         .unwrap();
     let (_window, view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
 
-    click(&mut visual, "library-rail-macro");
+    click(&mut visual, leak(rail_selector(Kind::Macro)));
     click(&mut visual, LIBRARY_NEW_SELECTOR);
     keys(&mut visual, SAVE_DRAFT_KEYS);
     assert!(rendered(&mut visual, EDITOR_NAME_ERROR_SELECTOR).is_some());
@@ -2248,17 +2249,17 @@ async fn macro_editor_refuses_invalid_values_and_previews_sample_arguments(
     keys(&mut visual, SELECT_ALL_KEYS);
     type_text(&mut visual, "new-macro");
 
-    click(&mut visual, "macro-editor-template");
+    click(&mut visual, MACRO_EDITOR_TEMPLATE_SELECTOR);
     type_text(&mut visual, "Translate {{0}}.");
-    assert!(rendered(&mut visual, "macro-editor-template-error").is_some());
+    assert!(rendered(&mut visual, MACRO_EDITOR_TEMPLATE_ERROR_SELECTOR).is_some());
     keys(&mut visual, SAVE_DRAFT_KEYS);
-    assert!(rendered(&mut visual, "macro-editor").is_some());
+    assert!(rendered(&mut visual, MACRO_EDITOR_SELECTOR).is_some());
     assert!(stored_database().find_macro("new-macro").unwrap().is_none());
     keys(&mut visual, SELECT_ALL_KEYS);
     type_text(&mut visual, "# Translate *{{}}*\nfor {{char}}.");
-    assert!(rendered(&mut visual, "macro-editor-template-error").is_none());
+    assert!(rendered(&mut visual, MACRO_EDITOR_TEMPLATE_ERROR_SELECTOR).is_none());
 
-    click(&mut visual, "macro-editor-arguments");
+    click(&mut visual, MACRO_EDITOR_ARGUMENTS_SELECTOR);
     type_text(&mut visual, "one  two");
     let sent = "# Translate *one  two*\nfor {{char}}.";
     let preview = library(&view, &visual).read_with(&visual, |library, cx| {
@@ -2294,7 +2295,7 @@ async fn macro_editor_refuses_invalid_values_and_previews_sample_arguments(
         "Original",
     );
 
-    click(&mut visual, "macro-editor-template");
+    click(&mut visual, MACRO_EDITOR_TEMPLATE_SELECTOR);
     keys(
         &mut visual,
         if cfg!(target_os = "macos") {
@@ -2303,9 +2304,9 @@ async fn macro_editor_refuses_invalid_values_and_previews_sample_arguments(
             "ctrl-shift-e"
         },
     );
-    assert!(rendered(&mut visual, "macro-editor-arguments").is_none());
+    assert!(rendered(&mut visual, MACRO_EDITOR_ARGUMENTS_SELECTOR).is_none());
     keys(&mut visual, "escape");
-    assert!(rendered(&mut visual, "macro-editor-arguments").is_some());
+    assert!(rendered(&mut visual, MACRO_EDITOR_ARGUMENTS_SELECTOR).is_some());
     assert!(!guard_open(&mut visual));
     keys(&mut visual, "escape");
     assert!(guard_open(&mut visual));
@@ -2328,8 +2329,8 @@ async fn macro_detail_opens_only_allowed_links_and_the_preview_none(cx: &mut Tes
         visual.run_until_parked();
     };
 
-    click(&mut visual, "library-rail-macro");
-    assert!(rendered(&mut visual, "library-macro-row-edit").is_some());
+    click(&mut visual, leak(rail_selector(Kind::Macro)));
+    assert!(rendered(&mut visual, macro_row("edit")).is_some());
     click_link(&mut visual, "library-macro-template");
     assert_eq!(
         visual.opened_url(),
@@ -2337,11 +2338,11 @@ async fn macro_detail_opens_only_allowed_links_and_the_preview_none(cx: &mut Tes
         "the detail blocks custom schemes"
     );
 
-    click(&mut visual, "library-macro-edit");
-    click(&mut visual, "macro-editor-template");
+    click(&mut visual, action(Kind::Macro, Act::Edit));
+    click(&mut visual, MACRO_EDITOR_TEMPLATE_SELECTOR);
     keys(&mut visual, SELECT_ALL_KEYS);
     type_text(&mut visual, "[Open]({{}})");
-    click(&mut visual, "macro-editor-arguments");
+    click(&mut visual, MACRO_EDITOR_ARGUMENTS_SELECTOR);
     type_text(&mut visual, "https://example.com/preview");
     click_link(&mut visual, "macro-editor-preview");
     assert_eq!(
@@ -2392,12 +2393,12 @@ async fn macro_export_in_the_detail_panel_writes_the_macro_file_and_toasts_the_p
     let (startup, _) = library_startup();
     store_greet_macro();
     let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
-    click(&mut visual, "library-rail-macro");
-    click(&mut visual, "library-macro-row-Greet");
+    click(&mut visual, leak(rail_selector(Kind::Macro)));
+    click(&mut visual, macro_row("Greet"));
     let out = tempfile::tempdir().expect("a directory to save in");
     let file = out.path().join("Greet.json");
 
-    click(&mut visual, "library-macro-export");
+    click(&mut visual, action(Kind::Macro, Act::Export));
     answer_macro_save_dialog(&mut visual, Some(file.clone()));
     wait_until(&mut visual, |visual| toast_count(visual) > 0);
 
@@ -2422,12 +2423,12 @@ async fn exporting_a_macro_with_an_invalid_template_says_importing_the_file_is_r
         })
         .expect("the Macro is stored");
     let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
-    click(&mut visual, "library-rail-macro");
-    click(&mut visual, "library-macro-row-broken");
+    click(&mut visual, leak(rail_selector(Kind::Macro)));
+    click(&mut visual, macro_row("broken"));
     let out = tempfile::tempdir().expect("a directory to save in");
     let file = out.path().join("broken.json");
 
-    click(&mut visual, "library-macro-export");
+    click(&mut visual, action(Kind::Macro, Act::Export));
     answer_macro_save_dialog(&mut visual, Some(file.clone()));
     wait_until(&mut visual, |visual| toast_count(visual) > 0);
 
@@ -2456,12 +2457,12 @@ async fn macro_export_in_the_row_menu_saves_the_macro_and_a_cancelled_dialog_wri
     let (startup, _) = library_startup();
     store_greet_macro();
     let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
-    click(&mut visual, "library-rail-macro");
-    assert!(rendered(&mut visual, "library-macro-row-Greet").is_some());
+    click(&mut visual, leak(rail_selector(Kind::Macro)));
+    assert!(rendered(&mut visual, macro_row("Greet")).is_some());
     let out = tempfile::tempdir().expect("a directory to save in");
     let file = out.path().join("Greet.json");
 
-    right_click(&mut visual, "library-macro-row-Greet");
+    right_click(&mut visual, macro_row("Greet"));
     press(&mut visual, "down down down");
     activate_focused(&mut visual);
     answer_macro_save_dialog(&mut visual, None);
@@ -2469,7 +2470,7 @@ async fn macro_export_in_the_row_menu_saves_the_macro_and_a_cancelled_dialog_wri
     assert_eq!(toast_count(&mut visual), 0);
     assert!(!file.exists());
 
-    right_click(&mut visual, "library-macro-row-Greet");
+    right_click(&mut visual, macro_row("Greet"));
     press(&mut visual, "down down down");
     activate_focused(&mut visual);
     answer_macro_save_dialog(&mut visual, Some(file.clone()));
@@ -2484,34 +2485,37 @@ async fn why_a_template_cannot_be_expanded_takes_the_place_of_its_help(cx: &mut 
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (_window, _view, mut visual) = open_library(cx, startup, WIDE_WINDOW);
-    click(&mut visual, "library-rail-macro");
+    click(&mut visual, leak(rail_selector(Kind::Macro)));
     click(&mut visual, LIBRARY_NEW_SELECTOR);
-    let below = ["macro-editor-arguments", "macro-editor-preview"];
+    let below = [MACRO_EDITOR_ARGUMENTS_SELECTOR, "macro-editor-preview"];
 
     for window in [(1200., 720.), (MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)] {
         visual.simulate_resize(size(px(window.0), px(window.1)));
         draw_again(&mut visual);
         replace_template(&mut visual, "Hi.");
         let places = below.map(|field| bounds_of(&mut visual, field));
-        let help = bounds_of(&mut visual, "macro-editor-template-help");
+        let help = bounds_of(&mut visual, MACRO_EDITOR_TEMPLATE_HELP_SELECTOR);
         // Details appears a frame after the line that was found to be cut.
         draw_next_frame(&mut visual);
         assert_eq!(
-            rendered(&mut visual, "macro-editor-template-help-details"),
+            rendered(&mut visual, details_of(MACRO_EDITOR_TEMPLATE_HELP_SELECTOR)),
             None,
             "{window:?}: the help shows whole"
         );
 
         replace_template(&mut visual, "Hi {{0}}.");
 
-        let error = bounds_of(&mut visual, "macro-editor-template-error");
+        let error = bounds_of(&mut visual, MACRO_EDITOR_TEMPLATE_ERROR_SELECTOR);
         assert_eq!(error.origin, help.origin, "{window:?}");
-        assert!(error.top() >= bounds_of(&mut visual, "macro-editor-template").bottom());
+        assert!(error.top() >= bounds_of(&mut visual, MACRO_EDITOR_TEMPLATE_SELECTOR).bottom());
         assert!(
             error.bottom() < places[0].top() - px(16.),
             "{window:?}: above the next field's label"
         );
-        assert_eq!(rendered(&mut visual, "macro-editor-template-help"), None);
+        assert_eq!(
+            rendered(&mut visual, MACRO_EDITOR_TEMPLATE_HELP_SELECTOR),
+            None
+        );
         assert_eq!(
             below.map(|field| bounds_of(&mut visual, field)),
             places,
@@ -2521,7 +2525,7 @@ async fn why_a_template_cannot_be_expanded_takes_the_place_of_its_help(cx: &mut 
 }
 
 fn replace_template(visual: &mut VisualTestContext, text: &str) {
-    click(visual, "macro-editor-template");
+    click(visual, MACRO_EDITOR_TEMPLATE_SELECTOR);
     keys(visual, SELECT_ALL_KEYS);
     type_text(visual, text);
 }

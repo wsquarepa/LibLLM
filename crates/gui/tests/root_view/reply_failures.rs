@@ -501,7 +501,7 @@ async fn open_settings_is_an_icon_where_its_label_would_leave_the_reason_no_room
     let widths = [WIDE, NARROWEST].map(|window| {
         resize(&mut visual, window);
         let reason = bounds_of(&mut visual, CHAT_ERROR_SELECTOR);
-        let details = bounds_of(&mut visual, leak(format!("{CHAT_ERROR_SELECTOR}-details")));
+        let details = bounds_of(&mut visual, details_of(CHAT_ERROR_SELECTOR));
         assert!(
             details.left() - reason.left() >= LEAST_WORDS,
             "{window:?} {reason:?} {details:?}"
@@ -630,7 +630,7 @@ async fn details_scrolls_the_raw_error_under_the_words_and_copies_both(cx: &mut 
     let shown = shown_failure(&view, &visual);
     assert!(!shown.contains("\"code\""), "{shown}");
 
-    click(&mut visual, CHAT_ERROR_DETAILS_SELECTOR);
+    click(&mut visual, details_of(CHAT_ERROR_SELECTOR));
 
     assert_report_text(
         &feedback,

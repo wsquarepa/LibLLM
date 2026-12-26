@@ -281,6 +281,16 @@ pub fn settings_row_selector(row: Row) -> String {
     format!("settings-row-{}", row.key())
 }
 
+/// Names the description under a row's title by the words it shows.
+pub fn settings_description_selector(description: &str) -> String {
+    format!("settings-description-{description}")
+}
+
+/// Names a note under a row by the words it shows.
+pub fn settings_note_selector(note: &str) -> String {
+    format!("settings-note-{note}")
+}
+
 /// Names what `row` says in place of its description.
 pub fn settings_status_selector(row: Row) -> String {
     format!("settings-status-{}", row.key())

@@ -18,10 +18,14 @@ use adamantine_gui::confirm::{
 };
 use adamantine_gui::keyboard::NEW_ITEM_KEYS;
 use adamantine_gui::library::actions::Act;
+use adamantine_gui::library::items::macro_row_selector;
 use adamantine_gui::library::theme_editor::THEME_EDITOR_RESET_COLOURS_SELECTOR;
+use adamantine_gui::library::theme_list::theme_selector;
 use adamantine_gui::library::{Kind, object_selector, rail_selector};
 use adamantine_gui::passkey_dialog::{CHANGE_PASSKEY_SELECTOR, PASSKEY_DIALOG_ERROR_SELECTOR};
-use adamantine_gui::screens::{FIRST_RUN_ERROR_SELECTOR, UNLOCK_ERROR_SELECTOR};
+use adamantine_gui::screens::{
+    FIRST_RUN_ERROR_SELECTOR, UNLOCK_ERROR_SELECTOR, said_line_selector,
+};
 use adamantine_gui::settings_modal::{
     EXPORT_DATABASE_SELECTOR, OPEN_PASSKEY_DIALOG_SELECTOR, REBUILD_INDEX_SELECTOR, Section,
     check_with_passkey_selector, restore_selector,
@@ -286,7 +290,7 @@ async fn every_question_opens_on_cancel_and_takes_the_same_keys(cx: &mut TestApp
         asked_in_library(
             "Delete system prompt",
             Kind::SystemPrompt,
-            format!("library-system-prompt-{prompt}"),
+            object_selector(Kind::SystemPrompt, prompt),
             press_delete,
         ),
         asked_in_library(
@@ -316,21 +320,21 @@ async fn every_question_opens_on_cancel_and_takes_the_same_keys(cx: &mut TestApp
         asked_in_library(
             "Delete macro",
             Kind::Macro,
-            "library-macro-row-hello".to_owned(),
+            macro_row_selector("hello"),
             press_delete,
         ),
         asked_in_library(
             "Delete theme",
             Kind::Theme,
-            "library-theme-row-Paper".to_owned(),
+            theme_selector("Paper"),
             press_delete,
         ),
         asked(
             "Reset all colours",
             |visual| {
                 show_in_library(visual, Kind::Theme);
-                click(visual, "library-theme-row-Paper");
-                click(visual, "library-theme-edit");
+                click(visual, theme_row("Paper"));
+                click(visual, action(Kind::Theme, Act::Edit));
             },
             |visual| click(visual, THEME_EDITOR_RESET_COLOURS_SELECTOR),
         ),
@@ -629,7 +633,7 @@ async fn the_passkey_forms_submit_on_enter_and_refuse_an_empty_field_in_place(
         &mut visual,
         4,
         FIRST_RUN_ERROR_SELECTOR,
-        "first-run-error-line",
+        leak(said_line_selector(FIRST_RUN_ERROR_SELECTOR)),
     );
     keys(&mut visual, "escape");
     assert!(rendered(&mut visual, FIRST_RUN_ERROR_SELECTOR).is_some());
@@ -637,7 +641,12 @@ async fn the_passkey_forms_submit_on_enter_and_refuse_an_empty_field_in_place(
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, encrypted_dir_startup());
     wait_until(&mut visual, |visual| is_idle(&view, visual));
-    assert_form_keys(&mut visual, 2, UNLOCK_ERROR_SELECTOR, "unlock-error-line");
+    assert_form_keys(
+        &mut visual,
+        2,
+        UNLOCK_ERROR_SELECTOR,
+        leak(said_line_selector(UNLOCK_ERROR_SELECTOR)),
+    );
     keys(&mut visual, "escape");
     assert!(rendered(&mut visual, UNLOCK_ERROR_SELECTOR).is_some());
 

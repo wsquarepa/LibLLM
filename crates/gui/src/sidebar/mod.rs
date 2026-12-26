@@ -43,7 +43,7 @@ const SECTION_GAP: Pixels = px(8.);
 /// The space between two rows of the list, which a group's heading adds to up to [`SECTION_GAP`].
 const SESSION_ROW_GAP: Pixels = px(2.);
 
-const ERROR_SELECTOR: &str = "sidebar-error";
+pub const SIDEBAR_ERROR_SELECTOR: &str = "sidebar-error";
 pub const SEARCH_FIELD_SELECTOR: &str = "sidebar-search";
 pub const SEARCH_TOOLTIP_SELECTOR: &str = "sidebar-search-tooltip";
 /// The queries the search field's tooltip shows. A filter finds nothing without a word beside it.
@@ -179,7 +179,7 @@ pub struct Sidebar {
 }
 
 fn error_line(report: SharedString) -> FeedbackLine {
-    feedback_line(ERROR_SELECTOR, "Sessions", report, Tone::Failed)
+    feedback_line(SIDEBAR_ERROR_SELECTOR, "Sessions", report, Tone::Failed)
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}

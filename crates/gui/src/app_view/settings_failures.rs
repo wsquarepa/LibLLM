@@ -92,7 +92,7 @@ impl SettingsFailures {
 
     /// The title of the newest failure and a report of all of them, that one first, or `None`
     /// when none holds. An action not started names the settings it needs. The other settings not
-    /// saved are told together, the oldest first, in the place of the newest of them.
+    /// saved are told together, the oldest first, in the place of the newest setting not saved.
     pub(super) fn told(&self) -> Option<(&'static str, String)> {
         let is_needed = |setting: &UnsavedSetting| {
             self.holding.iter().any(|failure| {

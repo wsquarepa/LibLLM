@@ -37,6 +37,7 @@ use gpui_component::input::{AnyInputState, InputState};
 use tokio::runtime::Runtime;
 use zeroize::Zeroizing;
 
+use crate::fake_servers::*;
 use crate::support::*;
 
 /// Unlocks an encrypted directory, opens Settings and starts a passkey change there.

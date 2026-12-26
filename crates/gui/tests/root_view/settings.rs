@@ -54,6 +54,7 @@ use tokio::runtime::Runtime;
 use wiremock::matchers::{basic_auth, header, method, path, query_param};
 use wiremock::{Match, Mock, MockServer, ResponseTemplate};
 
+use crate::fake_servers::*;
 use crate::support::*;
 
 /// What the row itself says of a refused text.

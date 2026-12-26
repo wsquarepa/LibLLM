@@ -35,6 +35,7 @@ use gpui_component::{ActiveTheme as _, WindowExt as _};
 use tokio::runtime::Runtime;
 use wiremock::ResponseTemplate;
 
+use crate::fake_servers::*;
 use crate::support::*;
 
 /// How long the sidebar waits after the last keystroke before it searches the messages.

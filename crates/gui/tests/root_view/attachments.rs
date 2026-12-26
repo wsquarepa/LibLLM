@@ -39,6 +39,7 @@ use tokio::runtime::Runtime;
 use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
+use crate::fake_servers::*;
 use crate::support::*;
 
 #[gpui::test]

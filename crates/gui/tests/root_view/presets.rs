@@ -70,6 +70,7 @@ use gpui_component::Theme;
 use tokio::runtime::Runtime;
 use uuid::Uuid;
 
+use crate::fake_servers::*;
 use crate::support::*;
 
 fn editor_value(

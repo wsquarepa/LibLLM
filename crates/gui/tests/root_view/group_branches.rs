@@ -11,6 +11,7 @@ use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use tokio::runtime::Runtime;
 use wiremock::MockServer;
 
+use crate::fake_servers::*;
 use crate::support::*;
 
 /// A mocked server answering with `replies` in turn, and the app opened on a stored group of Ada

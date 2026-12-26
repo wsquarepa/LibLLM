@@ -13,6 +13,7 @@ use adamantine_gui::sidebar::row_selector;
 use gpui::{InputEvent as _, KeyDownEvent, Keystroke, Modifiers, TestAppContext};
 use tokio::runtime::Runtime;
 
+use crate::fake_servers::*;
 use crate::support::*;
 
 #[gpui::test]

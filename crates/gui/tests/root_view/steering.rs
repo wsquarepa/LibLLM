@@ -15,6 +15,7 @@ use tokio::runtime::Runtime;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+use crate::fake_servers::*;
 use crate::support::*;
 
 const CAST_HEADING: &str = "Ask for a reply from";

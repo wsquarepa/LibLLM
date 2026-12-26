@@ -62,6 +62,7 @@ use serde_json::json;
 use tokio::runtime::Runtime;
 use uuid::Uuid;
 
+use crate::fake_servers::*;
 use crate::support::*;
 
 const WORLD_BOOK: ImportKind = ImportKind::Object(ObjectKind::Worldbook);

@@ -15,6 +15,7 @@ use tokio::runtime::Runtime;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+use crate::fake_servers::*;
 use crate::support::*;
 
 /// Waits until every thumbnail of the composer has its token count, and there are `count`.

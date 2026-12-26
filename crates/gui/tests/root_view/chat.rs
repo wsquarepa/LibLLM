@@ -37,6 +37,7 @@ use tokio::runtime::Runtime;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+use crate::fake_servers::*;
 use crate::message_edits::two_chats;
 use crate::reply_failures::refuse_replies;
 use crate::support::*;

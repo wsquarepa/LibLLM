@@ -42,6 +42,7 @@ use gpui_component::{Root, window_paddings};
 use tokio::runtime::Runtime;
 use uuid::Uuid;
 
+use crate::fake_servers::*;
 use crate::message_edits::two_chats;
 use crate::support::*;
 

@@ -27,6 +27,7 @@ use gpui::{ClipboardItem, Entity, Modifiers, TestAppContext, VisualTestContext, 
 use gpui_component::{ActiveTheme as _, Theme};
 use tokio::runtime::Runtime;
 
+use crate::fake_servers::*;
 use crate::support::*;
 
 fn composer_placeholder(view: &Entity<AppView>, visual: &VisualTestContext) -> String {

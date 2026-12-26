@@ -26,6 +26,7 @@ use gpui_component::Theme;
 use tokio::runtime::Runtime;
 use wiremock::ResponseTemplate;
 
+use crate::fake_servers::*;
 use crate::support::*;
 
 #[gpui::test]

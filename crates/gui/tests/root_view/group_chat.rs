@@ -17,6 +17,7 @@ use wiremock::{Mock, ResponseTemplate};
 
 use adamantine_gui::app_view::AppView;
 
+use crate::fake_servers::*;
 use crate::support::*;
 
 /// Opens the app on a stored group of Ada Lovelace then Bob Builder in Action value mode, where

@@ -17,6 +17,7 @@ use tokio::runtime::Runtime;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
+use crate::fake_servers::*;
 use crate::support::*;
 
 /// Opens the editor of message `index`, in its row for a reply and in the composer for a user

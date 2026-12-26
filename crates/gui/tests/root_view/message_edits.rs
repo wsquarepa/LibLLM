@@ -16,6 +16,7 @@ use adamantine_gui::startup::answer_quit_signal;
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use tokio::runtime::Runtime;
 
+use crate::fake_servers::*;
 use crate::message_search::{jump_to_first_hit, seeded_sessions};
 use crate::support::*;
 use crate::unsent_messages::close_behind_a_held_rename;

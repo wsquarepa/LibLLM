@@ -11,6 +11,7 @@ use adamantine_gui::startup::MIN_WINDOW_WIDTH;
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use tokio::runtime::Runtime;
 
+use crate::fake_servers::*;
 use crate::support::*;
 
 /// The most of the gutter the rail may leave to the messages: its own width and margin.

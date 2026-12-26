@@ -28,6 +28,7 @@ use gpui::{
 };
 use tokio::runtime::Runtime;
 
+use crate::fake_servers::*;
 use crate::support::*;
 
 const LONG_NAME: &str = "Bartholomew Ansel-Whittington the Younger";

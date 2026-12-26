@@ -31,6 +31,7 @@ use gpui::{Bounds, Entity, Pixels, Size, TestAppContext, VisualTestContext, poin
 use gpui_component::WindowExt as _;
 use tokio::runtime::Runtime;
 
+use crate::fake_servers::*;
 use crate::support::*;
 
 #[gpui::test]

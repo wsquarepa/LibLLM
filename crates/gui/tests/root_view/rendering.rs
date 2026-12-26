@@ -27,6 +27,7 @@ use gpui::{
 };
 use tokio::runtime::Runtime;
 
+use crate::fake_servers::*;
 use crate::support::*;
 
 const MARKDOWN_REPLY: &str = "# Title\n\nSome *emphasis* and a [link](https://example.com).\n\n- first item\n- second item\n\n> quoted words\n\n```rust\nfn main() {}\n```";

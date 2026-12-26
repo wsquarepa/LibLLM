@@ -26,6 +26,7 @@ use gpui::{
 use gpui_component::Theme;
 use tokio::runtime::Runtime;
 
+use crate::fake_servers::*;
 use crate::support::*;
 use adamantine_gui::confirm::CONFIRM_ACCEPT_SELECTOR;
 use adamantine_gui::library::editor::EDITOR_NAME_SELECTOR;

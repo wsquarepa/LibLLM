@@ -29,6 +29,7 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 use tokio::runtime::Runtime;
 use uuid::Uuid;
 
+use crate::fake_servers::*;
 use crate::support::*;
 
 /// Long enough for work that does not wait for the write lock to have shown that it did not.

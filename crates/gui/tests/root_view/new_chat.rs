@@ -43,6 +43,7 @@ use gpui_component::ActiveTheme as _;
 use tokio::runtime::Runtime;
 use uuid::Uuid;
 
+use crate::fake_servers::*;
 use crate::support::*;
 
 const DANA_NAME: &str = "Dana";

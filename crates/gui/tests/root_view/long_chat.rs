@@ -18,6 +18,7 @@ use gpui::{
 use gpui_base::TextSelection;
 use tokio::runtime::Runtime;
 
+use crate::fake_servers::*;
 use crate::support::*;
 
 const NO_SERVER: &str = "http://127.0.0.1:9/v1";

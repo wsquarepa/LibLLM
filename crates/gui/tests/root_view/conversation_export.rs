@@ -18,6 +18,7 @@ use gpui::{Modifiers, Pixels, TestAppContext, VisualTestContext, point, px};
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
 
+use crate::fake_servers::*;
 use crate::support::*;
 
 /// Down to "Export as", which follows Rename, then into its submenu, where HTML is first.

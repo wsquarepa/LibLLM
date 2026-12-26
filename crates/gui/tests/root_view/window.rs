@@ -38,6 +38,7 @@ use gpui_component::{Theme, ThemeMode as ToolkitThemeMode};
 use tokio::runtime::Runtime;
 use wiremock::MockServer;
 
+use crate::fake_servers::*;
 use crate::late_answers::open_app_with_settings_toast;
 use crate::support::*;
 

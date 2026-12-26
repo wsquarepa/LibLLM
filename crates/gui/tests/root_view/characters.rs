@@ -43,6 +43,7 @@ use gpui::{
 };
 use tokio::runtime::Runtime;
 
+use crate::fake_servers::*;
 use crate::support::*;
 
 fn ada_card() -> &'static str {

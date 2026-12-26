@@ -15,6 +15,7 @@ use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
 use tokio::runtime::Runtime;
 
+use crate::fake_servers::*;
 use crate::reply_failures::refuse_replies;
 use crate::support::*;
 

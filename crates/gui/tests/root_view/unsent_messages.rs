@@ -24,6 +24,7 @@ use gpui::{
 };
 use tokio::runtime::Runtime;
 
+use crate::fake_servers::*;
 use crate::message_edits::two_chats;
 use crate::support::*;
 

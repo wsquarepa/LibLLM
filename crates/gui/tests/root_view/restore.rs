@@ -48,6 +48,7 @@ use gpui::{Entity, Pixels, Size, TestAppContext, VisualTestContext, px, size};
 use tokio::runtime::Runtime;
 use uuid::Uuid;
 
+use crate::fake_servers::*;
 use crate::message_edits::edit_row;
 use crate::reply_failures::refuse_replies;
 use crate::support::*;

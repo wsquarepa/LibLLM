@@ -26,6 +26,7 @@ use gpui::{
 };
 use tokio::runtime::Runtime;
 
+use crate::fake_servers::*;
 use crate::support::*;
 
 #[gpui::test]

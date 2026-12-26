@@ -47,6 +47,7 @@ use gpui::{Entity, FileDropEvent, Pixels, TestAppContext, VisualTestContext, px}
 use gpui_component::Theme;
 use tokio::runtime::Runtime;
 
+use crate::fake_servers::*;
 use crate::support::*;
 
 const ROW_DETAILS_SELECTOR: &str = "import-row-line-details";

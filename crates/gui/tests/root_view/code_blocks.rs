@@ -25,6 +25,7 @@ use gpui::{
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
 
+use crate::fake_servers::*;
 use crate::support::*;
 
 /// A block at the top level, one in a list item and a bare one in a block quote, whose

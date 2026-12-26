@@ -19,6 +19,7 @@ use gpui::{
 };
 use tokio::runtime::Runtime;
 
+use crate::fake_servers::*;
 use crate::steady_layout::open_tree;
 use crate::support::*;
 

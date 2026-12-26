@@ -40,6 +40,7 @@ use gpui::{
 use gpui_component::{ActiveTheme as _, Theme};
 use tokio::runtime::Runtime;
 
+use crate::fake_servers::*;
 use crate::support::*;
 
 fn stored_name(id: &str) -> String {

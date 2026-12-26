@@ -28,6 +28,7 @@ use tokio::runtime::Runtime;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+use crate::fake_servers::*;
 use crate::message_edits::{edit_row, two_chats};
 use crate::message_search::jump_to_first_hit;
 use crate::support::*;

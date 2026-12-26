@@ -23,6 +23,7 @@ mod conversation_export;
 mod database_export;
 mod dialog_layout;
 mod enter;
+mod fake_servers;
 mod group_branches;
 mod group_chat;
 mod held_message;

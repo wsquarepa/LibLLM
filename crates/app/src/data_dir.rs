@@ -511,11 +511,11 @@ pub fn open_data_dir(path: &Path) -> Result<OpenedDataDir, DataDirError> {
 
 /// Reads the marker files of `path`.
 pub fn classify(path: &Path) -> Result<DataDirState, DataDirError> {
-    let has_database = exists(&path.join(DATABASE_FILE))?;
+    let database_file_exists = exists(&path.join(DATABASE_FILE))?;
     let has_salt = exists(&path.join(SALT_FILE))?;
     // Legacy files outrank the salt check: their encrypted layout has a salt and no database, and
     // that salt is the only key material for the files awaiting migration.
-    if !has_database && has_legacy_data(path) {
+    if !database_file_exists && has_legacy_data(path) {
         return Err(DataDirError::LegacyData {
             path: path.to_path_buf(),
         });
@@ -526,7 +526,7 @@ pub fn classify(path: &Path) -> Result<DataDirState, DataDirError> {
     if let Some(lost) = SaltLost::find(path)? {
         return Err(lost.into());
     }
-    match (has_database, has_salt) {
+    match (database_file_exists, has_salt) {
         (false, false) => Ok(DataDirState::FirstRun),
         (true, true) => Ok(DataDirState::Encrypted),
         (true, false) => Ok(DataDirState::Plaintext),

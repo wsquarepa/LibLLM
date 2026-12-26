@@ -124,7 +124,9 @@ fn apply_prune(mut index: BackupIndex, prunable_ids: &[String], index_path: &Pat
 
 /// Prunes `index` as [`compute_prunable_entries`] says and saves it in `backups_dir`. A point is
 /// usable when the files it is restored from hash to what the index recorded. They are read only
-/// when something would be pruned.
+/// when something would be pruned if every point were usable. Ceiling: a damaged point is kept, so
+/// while others share its period their files are read again at each new point; keeping in the index
+/// what was found of a point would end that.
 pub(crate) fn run_retention(
     index: BackupIndex,
     config: &BackupConfig,

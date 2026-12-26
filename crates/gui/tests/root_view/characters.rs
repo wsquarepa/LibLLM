@@ -1361,7 +1361,7 @@ async fn a_depth_that_cannot_be_read_takes_the_place_of_its_hint_and_save_goes_t
 
         assert_eq!(
             editor_error(&view, &visual).as_deref(),
-            Some("Insert at depth: enter a whole number from 0 to 999")
+            Some("Insert at depth: Enter a whole number from 0 to 999")
         );
         draw_again(&mut visual);
         let page = bounds_of(&mut visual, CHARACTER_EDITOR_FIELDS_SELECTOR);

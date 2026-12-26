@@ -601,15 +601,7 @@ impl CharacterEditor {
 
     /// Why the text of the depth field refuses a save.
     fn depth_refusal(error: &InvalidNoteDepth) -> Refusal {
-        // The error is worded to stand by its field, so the footer names the field before it.
-        let reason = error.to_string();
-        let mut letters = reason.chars();
-        let start: String = letters
-            .next()
-            .into_iter()
-            .flat_map(char::to_lowercase)
-            .collect();
-        Refusal::Form(format!("{DEPTH_LABEL}: {start}{}", letters.as_str()))
+        Refusal::Form(format!("{DEPTH_LABEL}: {error}"))
     }
 
     /// The identity and the sections under it on one scrolling page.

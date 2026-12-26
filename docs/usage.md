@@ -13,7 +13,7 @@ On macOS, read Cmd for Ctrl and Forward Delete (Fn+Delete) for Delete. The funct
 | Ctrl+F | Go to the search field of the sidebar, or of the open dialog |
 | Ctrl+, | Open Settings |
 | Cmd+Q (macOS only) | Quit |
-| Tab / Shift+Tab | Move between controls and the links in messages. What it reaches is scrolled into view |
+| Tab / Shift+Tab | Move between controls and the links in messages, scrolling to the one that gets the focus |
 | Enter / Space | Activate the focused control or open the selected session |
 | Escape | Empty the search or filter field that has the focus; else close the drawer, menu, dialog or inline editor, or stop the streaming reply |
 | Up / Down, then Enter | Choose in the command drawer or an open menu |

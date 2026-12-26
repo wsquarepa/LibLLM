@@ -48,7 +48,6 @@ fn drawn_writing_status(view: &Entity<AppView>, visual: &VisualTestContext) -> O
 async fn send_is_disabled_while_the_draft_is_empty_or_only_whitespace(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &mock_backend_url(&server), &[]);
 
@@ -120,7 +119,6 @@ async fn the_send_hint_follows_the_send_with_enter_setting(cx: &mut TestAppConte
 async fn the_send_hint_reads_the_saved_setting_at_launch(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, visual, _) = open_chat_sending_with_shift_enter(cx, &server);
 
@@ -255,7 +253,6 @@ async fn the_status_line_counts_the_seconds_a_reply_has_been_writing_and_escape_
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Once"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = start_a_reply_from_ada(cx, &stream);
 
@@ -314,7 +311,6 @@ async fn the_status_line_counts_the_seconds_a_reply_has_been_writing_and_escape_
 async fn the_round_stop_button_stops_the_reply(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Once"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = start_a_reply_from_ada(cx, &stream);
 
@@ -527,7 +523,6 @@ fn a_reply_that_has_only_thought_is_thinking_over_the_line_its_text_will_take_at
             phase(&["\n</think>\n\n", "Done."]),
         ],
     );
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let config = Config {
         api_url: Some(stream.api_url.clone()),
@@ -592,7 +587,6 @@ fn a_message_left_without_a_reply_offers_retry_over_the_composer_at(
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Answered."])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     // As a session opened after a restart is.
     let long = "Words that fill the list. ".repeat(60);
@@ -620,7 +614,6 @@ fn a_message_left_without_a_reply_offers_retry_over_the_composer_at(
 async fn a_retry_that_is_refused_is_offered_again_beside_the_reason(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Answered."])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[(Role::User, "Hello")]);
     let path = adamantine_config::config_path();
@@ -646,7 +639,6 @@ async fn the_no_reply_line_gives_way_to_an_edit_the_speaker_question_and_a_branc
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let directed = GroupSetup {
         mode: ChatMode::Directed,
@@ -730,7 +722,6 @@ async fn the_no_reply_line_needs_a_connection(cx: &mut TestAppContext) {
 async fn a_reply_stopped_before_it_said_anything_leaves_retry_behind(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&[])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
     type_message(&mut visual, "Go");
@@ -805,7 +796,6 @@ async fn the_edit_line_floats_over_the_end_of_the_list_and_moves_no_message(
 #[gpui::test]
 async fn the_edit_line_stands_under_the_status_line_and_the_failure_line(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
-    cx.executor().allow_parking();
     for window in [NARROWEST, WIDE] {
         let stream = ScriptedStream::failing(&runtime, vec![phase(&["Once"])]);
         let _data_dir = isolated_data_dir();
@@ -841,7 +831,6 @@ async fn the_edit_line_stands_under_the_status_line_and_the_failure_line(cx: &mu
 async fn the_clock_starts_again_for_each_speaker_of_a_group(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let replies = ScriptedReplies::start(&runtime, &["A1", "B1"]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_group_with(
         cx,

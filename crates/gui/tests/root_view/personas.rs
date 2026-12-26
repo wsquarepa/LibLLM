@@ -476,7 +476,6 @@ async fn a_picture_chosen_for_a_closed_draft_reaches_no_other_draft(cx: &mut Tes
     visual.simulate_path_prompt_response(move |_| Some(vec![picture]));
     // A dropped picture leaves nothing to wait for, so this gives the read of the small fixture
     // far longer than it takes, as the other picture tests measure it.
-    visual.executor().allow_parking();
     for _ in 0..STALE_PICTURE_POLLS {
         visual.run_until_parked();
         assert_eq!(editor_name(&view, &visual), DANA_NAME);

@@ -113,7 +113,6 @@ async fn the_library_marks_the_default_chosen_just_before_it_opened(cx: &mut Tes
     let held = HeldConfigWrite::new();
 
     choose_default_and_close(&mut visual, PresetKind::Instruct, chosen);
-    allow_library_reads(&visual);
     click_unsettled(&mut visual, LIBRARY_BUTTON_SELECTOR);
     assert!(held.release());
     settle_stored_work(&mut visual);
@@ -165,7 +164,6 @@ async fn edit_opens_the_theme_just_chosen(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let paper = json!({ "name": "Paper", "mode": "light" });
     let (view, mut visual) = open_with_themes(cx, Config::default(), [paper]);
-    allow_library_reads(&visual);
     open_settings_at(&mut visual, Section::Appearance);
     let held = HeldConfigWrite::new();
 
@@ -220,7 +218,6 @@ async fn settings_stops_listing_a_preset_whose_delete_was_under_way_as_it_opened
         .into_iter()
         .find(|preset| preset.id != DEFAULT_INSTRUCT_PRESET_ID)
         .expect("there is another built-in");
-    allow_library_reads(&visual);
     press_library_button(&mut visual);
     click(&mut visual, leak(rail_selector(Kind::InstructPreset)));
     click(
@@ -309,7 +306,6 @@ impl OutsideChange {
         if matches!(self, Self::ForgetDevice) {
             return;
         }
-        allow_library_reads(visual);
         press_library_button(visual);
         click(visual, leak(rail_selector(Kind::Theme)));
         click(visual, "library-theme-row-Paper");
@@ -420,7 +416,6 @@ impl BackedUp {
                 None
             }
             Self::ImportOverStored => {
-                allow_library_reads(visual);
                 let ada = r#"{"name": "Ada Lovelace", "description": "Counts."}"#;
                 let (folder, paths) = files_to_import(&[("ada.json", ada)]);
                 let position = somewhere_in_the_window(visual);

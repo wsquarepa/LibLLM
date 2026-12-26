@@ -82,7 +82,6 @@ async fn a_world_book_made_after_settings_took_the_librarys_place_goes_to_no_cha
 ) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, key) = open_app_with_settings_toast(cx, store_a_session);
-    allow_library_reads(&visual);
     let chat = open_id(&view, &visual).expect("a chat is open");
 
     new_book_from_the_chip(&mut visual);
@@ -102,7 +101,6 @@ async fn a_world_book_made_after_the_chips_editor_was_left_goes_to_no_chat(
     let _data_dir = isolated_data_dir();
     let startup = startup_after(store_a_session);
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     let chat = open_id(&view, &visual).expect("a chat is open");
 
     new_book_from_the_chip(&mut visual);
@@ -209,7 +207,6 @@ fn open_with_a_library_toast(cx: &mut TestAppContext) -> (Entity<AppView>, Visua
         store_a_skipped_rule(db);
     });
     let (view, visual) = open_visual_app_with_config(cx, Config::default(), startup);
-    allow_library_reads(&visual);
     advance_feedback_clock(&visual, Duration::from_secs(1));
     (view, visual)
 }
@@ -234,7 +231,6 @@ async fn settings_opened_while_the_library_reads_is_the_only_one_to_open(cx: &mu
     let _data_dir = isolated_data_dir();
     let (startup, _, muse) = startup_with_prompts();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     pick(&mut visual, PROMPT_CHIP_SELECTOR, prompt_option(muse));
     click(&mut visual, PROMPT_CHIP_SELECTOR);
     write_note(&mut visual, "Speak up.");
@@ -272,7 +268,6 @@ async fn settings_in_place_of_a_rebuilds_question_keeps_the_old_index(cx: &mut T
     std::fs::remove_file(point_file(2)).expect("a point's file is removed");
     let mut held = HeldFile::new(point_file(1));
     let index = backup_index_bytes();
-    allow_library_reads(&visual);
     open_settings_at(&mut visual, Section::DataSecurity);
     click(&mut visual, REBUILD_INDEX_SELECTOR);
     press(&mut visual, "escape");
@@ -300,7 +295,6 @@ async fn settings_in_place_of_the_library_ends_its_theme_preview(cx: &mut TestAp
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_app_with_settings_toast(cx, |_| {});
     let configured = window_colour(&mut visual);
-    allow_library_reads(&visual);
     press_library_button(&mut visual);
     click(&mut visual, leak(rail_selector(Kind::Theme)));
     click(&mut visual, "library-theme-row-Dark");
@@ -317,7 +311,6 @@ async fn settings_in_place_of_the_library_ends_its_theme_preview(cx: &mut TestAp
 async fn a_toasts_button_works_over_a_modal_opened_after_others(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_app_with_settings_toast(cx, |_| {});
-    allow_library_reads(&visual);
     for _ in 0..3 {
         press(&mut visual, OPEN_SETTINGS_KEYS);
         assert!(dialog_open(&mut visual));
@@ -557,7 +550,6 @@ async fn a_modal_leaves_nothing_behind_however_it_goes(cx: &mut TestAppContext) 
         // So tall that the toast is above every modal and covers none of their buttons.
         visual.simulate_resize(size(px(1200.), px(4000.)));
         activate_window(&mut visual);
-        allow_library_reads(&visual);
         for (way, leave) in ways {
             press(&mut visual, PANE_FOCUS_KEYS[0]);
             press(&mut visual, "down");
@@ -608,7 +600,6 @@ async fn no_modal_takes_the_place_of_the_cover_over_a_restore(cx: &mut TestAppCo
     take_points(1);
     let point = indexed_points_newest_first().remove(0);
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     advance_feedback_clock(&visual, Duration::from_secs(1));
     open_settings_at(&mut visual, Section::DataSecurity);
     show_listed_points(&view, &mut visual, 1);
@@ -659,7 +650,6 @@ mod while_held {
         std::fs::write(config_path(), "").expect("the config is written");
         let (view, mut visual) = open_visual_app_with(cx, startup);
         unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
-        allow_library_reads(&visual);
         advance_feedback_clock(&visual, Duration::from_secs(1));
         ask_for_a_passkey_change(&mut visual);
         let settings = std::fs::read(config_path()).expect("the config reads");

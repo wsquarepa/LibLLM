@@ -96,7 +96,6 @@ fn places(visual: &mut VisualTestContext, count: usize) -> Vec<Option<[Bounds<Pi
 #[gpui::test]
 async fn a_reply_that_ends_moves_no_message(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
-    cx.executor().allow_parking();
     let rules = [display_rule("reply", "answer", RuleTarget::Assistant)];
     for (window, name, fails) in [
         (NARROWEST, LONG_NAME, false),
@@ -203,7 +202,6 @@ async fn the_action_pill_lies_over_no_chip_and_draws_no_badge_under_it(cx: &mut 
 async fn a_rule_that_first_matches_while_the_reply_streams_moves_nothing(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Wo"]), phase(&["rds"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let rules = [display_rule("Words", "words", RuleTarget::Assistant)];
     let (view, mut visual) = open_tree(cx, &stream.api_url, &["Ada"], &rules, |tree| {
@@ -378,7 +376,6 @@ async fn the_shown_pill_half_covers_neither_the_name_nor_the_time(cx: &mut TestA
 async fn the_status_line_cuts_the_name_and_never_what_its_owner_does(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Once"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_chat_with(cx, &stream.api_url, &[LONG_NAME], &[]);
     type_message(&mut visual, "Go on");
@@ -547,7 +544,6 @@ async fn a_streaming_reply_is_followed_when_the_window_changes_size_with_its_pro
     let runtime = Runtime::new().expect("test runtime starts");
     let more: Vec<String> = (0..40).map(|line| format!("more {line}\n")).collect();
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Once"]), more]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_chat_with(cx, &stream.api_url, &["Sam"], &[]);
     resize(&mut visual, WIDE);

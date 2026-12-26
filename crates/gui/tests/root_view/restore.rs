@@ -708,7 +708,6 @@ async fn restore_is_refused_inline_while_another_data_operation_runs(cx: &mut Te
 async fn restore_is_refused_inline_while_a_reply_streams(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Once"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
     take_points(1);
@@ -926,7 +925,6 @@ async fn an_open_edit_holds_back_a_restore_and_a_database_replace_and_an_unsaved
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, "Half a");
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &mock_backend_url(&server), &FOUR_MESSAGES);
     take_points(1);
@@ -991,7 +989,6 @@ async fn the_database_and_the_passkey_are_left_alone_while_a_reply_streams(
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Once"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_chatting(cx, &stream.api_url, encrypted_dir_startup());
     unlock_with_typed_passkey(&view, &mut visual, PASSKEY);

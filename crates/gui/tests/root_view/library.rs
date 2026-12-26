@@ -149,7 +149,6 @@ async fn the_first_frame_of_the_library_lists_everything(cx: &mut TestAppContext
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     settle_stored_work(&mut visual);
 
     click_without_running_tasks(&mut visual, LIBRARY_BUTTON_SELECTOR);
@@ -1551,7 +1550,6 @@ async fn the_details_show_the_picture_of_a_card_the_grid_does_not_draw(cx: &mut 
     cx.simulate_window_resize(window.into(), size(px(WIDE_WINDOW), px(720.)));
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     settle_stored_work(&mut visual);
-    allow_library_reads(&visual);
 
     click(&mut visual, PROMPT_CHIP_SELECTOR);
     click(&mut visual, PROMPT_EDIT_CHARACTER_SELECTOR);
@@ -1996,7 +1994,6 @@ async fn a_system_prompt_editor_asked_for_a_deleted_prompt_says_it_no_longer_exi
     let (startup, _) = library_startup();
     let (window, view) = open_app_with(cx, Config::default(), startup);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    allow_library_reads(&visual);
     visual.run_until_parked();
     let shown = capture_feedback(cx);
     let open_stale = |visual: &mut VisualTestContext| {
@@ -2031,7 +2028,6 @@ async fn a_system_prompt_copy_opened_from_chat_returns_its_new_id_after_save(
         .unwrap();
     let (window, view) = open_app_with(cx, Config::default(), startup);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
-    allow_library_reads(&visual);
     visual.run_until_parked();
     let saved = Rc::new(Cell::new(None));
     let result = saved.clone();

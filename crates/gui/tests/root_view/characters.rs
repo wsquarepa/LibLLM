@@ -489,7 +489,6 @@ async fn a_picture_chosen_for_a_closed_draft_reaches_no_other_draft(cx: &mut Tes
     visual.simulate_path_prompt_response(move |_| Some(vec![picture]));
     // A dropped picture leaves nothing to wait for, so this gives the read of the small fixture
     // far longer than it takes, as the other picture tests measure it.
-    visual.executor().allow_parking();
     for _ in 0..STALE_PICTURE_POLLS {
         visual.run_until_parked();
         assert_eq!(editor_name(&view, &visual), BOB_NAME);
@@ -1109,7 +1108,6 @@ async fn settings_shows_no_default_persona_once_the_default_is_deleted(cx: &mut 
     })
     .expect("config is saved");
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     open_settings_at(&mut visual, Section::General);
     assert_eq!(
         settings_modal(&view, &visual).read_with(&visual, |s, cx| s.chosen_default_persona(cx)),
@@ -1141,7 +1139,6 @@ async fn a_chat_whose_character_is_deleted_refuses_to_send_until_another_is_chos
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
@@ -1186,14 +1183,12 @@ async fn a_character_edited_in_the_library_applies_to_the_open_chat_from_the_nex
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, _) = startup_with_chosen_roles(&[], Some(ADA_NAME), None);
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
     let ada = character_id(ADA_NAME);
     send_message(&view, &mut visual, "Hello");
 
-    allow_library_reads(&visual);
     press_library_button(&mut visual);
     edit_ada(&mut visual);
     assert_eq!(
@@ -1231,11 +1226,9 @@ async fn a_character_menu_row_has_edit_and_the_menu_ends_in_new_both_reached_by_
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, _) = startup_with_deleted_character(&[], None);
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
-    allow_library_reads(&visual);
     let bob = character_id(BOB_NAME);
 
     click(&mut visual, CHOOSE_CHARACTER_SELECTOR);
@@ -1268,7 +1261,6 @@ async fn editing_a_character_from_the_replacement_menu_opens_on_its_stored_pictu
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, _) = startup_with_deleted_character(&[], None);
     let bob = character_id(BOB_NAME);
@@ -1276,7 +1268,6 @@ async fn editing_a_character_from_the_replacement_menu_opens_on_its_stored_pictu
         .set_character_picture(&bob, ADA_PICTURE)
         .expect("the picture is stored");
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
-    allow_library_reads(&visual);
 
     click(&mut visual, CHOOSE_CHARACTER_SELECTOR);
     click(&mut visual, leak(character_edit_selector(bob.uuid())));
@@ -1293,7 +1284,6 @@ async fn a_deleted_character_is_no_row_to_edit_and_the_banners_menu_keeps_edit_a
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);

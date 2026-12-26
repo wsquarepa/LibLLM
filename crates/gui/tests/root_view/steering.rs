@@ -785,7 +785,6 @@ fn backend_counting_bobs_turns(runtime: &Runtime) -> MockServer {
 async fn a_draft_that_names_a_member_is_counted_as_that_members_turn(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = backend_counting_bobs_turns(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_group_with(
         cx,

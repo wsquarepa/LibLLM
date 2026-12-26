@@ -128,7 +128,6 @@ impl Write {
 }
 
 fn show_library(visual: &mut VisualTestContext, kind: Kind) {
-    allow_library_reads(visual);
     press_library_button(visual);
     click(visual, leak(rail_selector(kind)));
     keys(visual, filter_shortcut());
@@ -505,7 +504,6 @@ async fn a_passkey_change_is_refused_while_a_reply_that_began_under_its_form_str
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![vec!["Half a".to_owned()]]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let startup = encrypted_startup();
     Database::open(

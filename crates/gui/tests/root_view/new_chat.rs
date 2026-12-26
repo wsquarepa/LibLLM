@@ -1475,7 +1475,6 @@ async fn the_wizard_opens_with_its_characters_already_listed(cx: &mut TestAppCon
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, _) = open_wizard_app(cx, None);
     activate_window(&mut visual);
-    allow_library_reads(&visual);
 
     press_new_chat_button(&mut visual);
     click_without_running_tasks(&mut visual, START_CHARACTER_SELECTOR);
@@ -1496,7 +1495,6 @@ async fn an_offer_that_cannot_be_read_says_so_in_a_toast_and_opens_no_wizard(
     let (view, mut visual, _, _) = open_wizard_app(cx, None);
     let shown = capture_feedback(cx);
     activate_window(&mut visual);
-    allow_library_reads(&visual);
     press_new_chat_button(&mut visual);
     rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
         .expect("the database opens")
@@ -1526,7 +1524,6 @@ fn listed_cards(view: &Entity<AppView>, visual: &mut VisualTestContext) -> Vec<S
 async fn a_new_user_can_type_and_send_without_choosing_a_character(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), plaintext_startup());
 
@@ -1550,7 +1547,6 @@ async fn a_character_created_from_the_empty_wizard_is_listed_in_it(cx: &mut Test
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_wizard(&view, &mut visual);
-    allow_library_reads(&visual);
 
     click(&mut visual, WIZARD_CREATE_SELECTOR);
     type_into_focus(&mut visual, "Grace Hopper");
@@ -1566,7 +1562,6 @@ async fn a_character_created_from_the_empty_wizard_is_listed_in_it(cx: &mut Test
 async fn while_an_import_is_held_off_the_empty_wizard_starts_on_create(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
-    allow_library_reads(&visual);
     let _restore = view
         .read_with(&visual, |view, _| {
             view.data_operations().begin(DataOperation::Restore)
@@ -1587,7 +1582,6 @@ async fn cancelling_create_returns_to_the_ways_on(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_wizard(&view, &mut visual);
-    allow_library_reads(&visual);
 
     click(&mut visual, WIZARD_CREATE_SELECTOR);
     press(&mut visual, "escape");
@@ -1911,7 +1905,6 @@ async fn the_first_message_shows_no_initials_while_the_picture_is_read(cx: &mut 
         .set_character_picture(&ada, ADA_PICTURE)
         .expect("the picture is stored");
     press_new_chat_button(&mut visual);
-    allow_library_reads(&visual);
     click_without_running_tasks(&mut visual, START_CHARACTER_SELECTOR);
 
     // The first frame asks for the picture, which a later task brings.
@@ -1979,7 +1972,6 @@ async fn characters_imported_from_the_empty_wizard_are_listed_in_it(cx: &mut Tes
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_wizard(&view, &mut visual);
-    allow_library_reads(&visual);
     let (_files, paths) =
         files_to_import(&[("grace.json", r#"{"name": "Grace", "description": "d"}"#)]);
 
@@ -2003,7 +1995,6 @@ async fn an_import_that_ends_after_the_library_closed_still_lists_its_characters
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     open_wizard(&view, &mut visual);
-    allow_library_reads(&visual);
     let (_files, paths) =
         files_to_import(&[("grace.json", r#"{"name": "Grace", "description": "d"}"#)]);
     click(&mut visual, WIZARD_IMPORT_SELECTOR);

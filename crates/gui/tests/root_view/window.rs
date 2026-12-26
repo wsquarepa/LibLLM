@@ -45,7 +45,6 @@ use crate::support::*;
 async fn root_view_reflects_mocked_backend(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = start_mock_backend(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
 
     let (view, mut visual) = open_pointing_at(cx, &server, Environment::default());
@@ -65,7 +64,6 @@ async fn a_backend_that_answers_the_model_request_with_not_found_is_reported_as_
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = runtime.block_on(MockServer::start());
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
 
     let (view, mut visual) = open_pointing_at(cx, &server, Environment::default());
@@ -657,7 +655,6 @@ fn open_and_close_a_modal(
     visual: &mut VisualTestContext,
     open: impl FnOnce(&mut VisualTestContext),
 ) {
-    allow_library_reads(visual);
     open(visual);
     wait_until(visual, dialog_open);
     keys(visual, "escape");

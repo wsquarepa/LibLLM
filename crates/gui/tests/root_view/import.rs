@@ -102,7 +102,6 @@ async fn files_dropped_on_the_window_show_the_overlay_then_one_row_per_item(
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     let (_files, paths) = files_to_import(&[
         ("grace.json", DROPPED_CARD),
         ("lore.json", DROPPED_BOOK),
@@ -382,7 +381,6 @@ async fn a_toasts_details_ask_about_a_changed_draft_before_they_show_the_import(
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
     let position = somewhere_in_the_window(&mut visual);
     drop_files(&mut visual, position, &paths);
@@ -516,7 +514,6 @@ async fn a_line_that_does_not_fit_its_row_has_details_whether_or_not_the_row_fai
     let (startup, _) = library_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
     visual.simulate_resize(gpui::size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
-    allow_library_reads(&visual);
     let long_name = format!("{}.json", "the lore of the northern coast ".repeat(6));
     let (_files, paths) = files_to_import(&[(&long_name, DROPPED_BOOK)]);
     let position = somewhere_in_the_window(&mut visual);
@@ -594,7 +591,6 @@ async fn the_footer_counts_the_files_left_out_before_the_import_and_nothing_move
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     let (_files, paths) = files_to_import(&[
         ("grace.json", DROPPED_CARD),
         ("broken.json", "{not json"),
@@ -981,7 +977,6 @@ async fn the_kind_select_reads_a_file_as_the_kind_chosen(cx: &mut TestAppContext
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     let (_files, paths) = files_to_import(&[("Dana.txt", "A dancer.\nOf note.")]);
     let position = somewhere_in_the_window(&mut visual);
     drop_files(&mut visual, position, &paths);
@@ -1034,7 +1029,6 @@ async fn rename_is_the_default_for_taken_names_and_skip_leaves_an_item_out(
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     let (_files, paths) = files_to_import(&[
         ("ada.json", DROPPED_ADA),
         ("ada-again.json", DROPPED_LOWERCASE_ADA),
@@ -1117,7 +1111,6 @@ async fn a_row_that_fails_to_store_shows_why_and_the_others_are_stored(cx: &mut 
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     let (_files, paths) = files_to_import(&[
         ("grace.json", DROPPED_CARD),
         (
@@ -1166,7 +1159,6 @@ async fn a_macro_list_that_lands_while_the_drawer_is_open_leaves_the_highlight(
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     let (_files, paths) = files_to_import(&[(
         "greet.json",
         r#"{"kind": "macro", "name": "greet", "template": "Hello"}"#,
@@ -1208,7 +1200,6 @@ async fn a_commit_that_ends_after_the_library_closed_is_a_toast_that_reopens_the
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     let (_files, paths) = files_to_import(&[
         ("grace.json", DROPPED_CARD),
         (
@@ -1314,7 +1305,6 @@ async fn the_library_lists_what_an_import_stored_while_it_was_being_read(cx: &mu
     let data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
     let position = somewhere_in_the_window(&mut visual);
     drop_files(&mut visual, position, &paths);
@@ -1332,7 +1322,6 @@ async fn the_wizard_offers_what_an_import_stored_while_it_was_being_read(cx: &mu
     let (startup, _) = library_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
     press_new_chat_button(&mut visual);
-    allow_library_reads(&visual);
     let (_files, paths) = files_to_import(&[
         ("grace.json", DROPPED_CARD),
         ("sampling.json", SAMPLING_FILE),
@@ -1384,7 +1373,6 @@ async fn a_toasts_details_leave_an_import_that_is_still_committing_in_place(
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
     let position = somewhere_in_the_window(&mut visual);
     drop_files(&mut visual, position, &paths);
@@ -1440,7 +1428,6 @@ async fn a_replace_aborted_after_the_library_closed_is_a_toast_whose_details_try
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     let (_files, paths) = files_to_import(&[("ada.json", DROPPED_ADA)]);
     let position = somewhere_in_the_window(&mut visual);
     drop_files(&mut visual, position, &paths);
@@ -1608,7 +1595,6 @@ async fn replace_is_offered_against_a_stored_item_and_asks_naming_the_sessions_t
     let _data_dir = isolated_data_dir();
     let startup = library_startup_with_ada_in_three_chats();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     let grace_again = DROPPED_CARD.replace("Grace Hopper", "grace hopper");
     let (_files, paths) = files_to_import(&[
         ("ada.json", DROPPED_ADA),
@@ -1714,7 +1700,6 @@ async fn a_replace_confirmed_after_the_kind_changed_leaves_the_new_item_as_it_wa
         cx,
         startup_with_a_persona_named_like_the_built_in_system_prompt(),
     );
-    allow_library_reads(&visual);
     let (_files, paths) = files_to_import(&[("Assistant.txt", "Be helpful.")]);
     let position = somewhere_in_the_window(&mut visual);
     drop_files(&mut visual, position, &paths);
@@ -1755,7 +1740,6 @@ async fn a_confirmed_replace_backs_up_then_overwrites_the_stored_item_in_place(
     let _data_dir = isolated_data_dir();
     let (startup, ada_session) = library_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     let (_files, paths) = files_to_import(&[("ada.json", DROPPED_ADA)]);
     let position = somewhere_in_the_window(&mut visual);
     drop_files(&mut visual, position, &paths);
@@ -1813,7 +1797,6 @@ async fn replacing_the_open_chats_persona_recounts_its_prompt(cx: &mut TestAppCo
         &mock_backend_url(&server),
         startup_with_ada_and_charles(),
     );
-    allow_library_reads(&visual);
     wait_for_strip_reading(&view, &mut visual, "10 / 8,192 tokens");
     type_message(&mut visual, "Hello.");
     wait_for_strip_reading(&view, &mut visual, "10 / 8,192 tokens");
@@ -1842,7 +1825,6 @@ async fn a_failed_backup_before_a_replace_stores_nothing_says_why_and_can_be_ret
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     let (_files, paths) =
         files_to_import(&[("ada.json", DROPPED_ADA), ("grace.json", DROPPED_CARD)]);
     let position = somewhere_in_the_window(&mut visual);
@@ -1953,7 +1935,6 @@ async fn a_two_theme_set_shows_a_row_per_theme_and_commits_each_as_its_own_file(
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     let set = theme_set(&[OCEAN_THEME, PAPER_THEME]);
     let (_files, paths) = files_to_import(&[("shared.json", &set)]);
     let position = somewhere_in_the_window(&mut visual);
@@ -1994,7 +1975,6 @@ async fn a_theme_set_is_detected_ahead_of_the_character_card_detector(cx: &mut T
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     let set =
         format!(r#"{{"name": "Ocean", "description": "A card field", "themes": [{OCEAN_THEME}]}}"#);
     let (_files, paths) = files_to_import(&[("ocean.json", &set)]);
@@ -2024,7 +2004,6 @@ async fn a_theme_named_after_a_built_in_is_renamed_or_skipped_but_never_replaces
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     let set = theme_set(&[
         r##"{"name": "light", "mode": "light", "colors": {"background": "#fafafa"}}"##,
         r##"{"name": "DARK", "mode": "dark"}"##,
@@ -2077,7 +2056,6 @@ async fn rename_stores_a_taken_theme_name_with_a_suffix_and_skip_writes_nothing(
     let (startup, _) = library_startup();
     write_theme_file("my-ocean.json", OCEAN_THEME);
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     let set = theme_set(&[
         r##"{"name": "Ocean", "mode": "dark", "colors": {"background": "#203040"}}"##,
         r##"{"name": "OCEAN", "mode": "dark", "colors": {"background": "#304050"}}"##,
@@ -2131,7 +2109,6 @@ async fn replace_overwrites_a_custom_themes_file_keeping_its_name_and_shows_it_a
     config.appearance.theme = custom("Ocean");
     adamantine_config::save(&config).expect("config.toml is saved");
     let (view, mut visual) = open_visual_app_with_config(cx, config, startup);
-    allow_library_reads(&visual);
     assert_eq!(active_background(&mut visual), gpui::rgb(0x102030).into());
     let deeper = r##"{"name": "ocean", "mode": "dark", "colors": {"background": "#405060"}}"##;
     let set = theme_set(&[deeper]);
@@ -2199,7 +2176,6 @@ async fn a_theme_row_that_fails_validation_shows_why_and_is_not_written(cx: &mut
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     let set = theme_set(&[
         OCEAN_THEME,
         r#"{"name": "Murky", "mode": "dark", "colors": {"background": "not-a-colour"}}"#,
@@ -2251,7 +2227,6 @@ async fn an_unnamed_theme_is_refused_on_its_own_row_and_its_siblings_still_impor
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     let set = theme_set(&[
         r#"{"name": 5, "mode": "dark"}"#,
         OCEAN_THEME,
@@ -2311,7 +2286,6 @@ async fn a_new_theme_whose_file_name_is_in_use_takes_the_next_free_one(cx: &mut 
     let deep = r##"{"name": "Deep", "mode": "dark", "colors": {"background": "#000010"}}"##;
     write_theme_file("ocean.json", deep);
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     let set = theme_set(&[OCEAN_THEME]);
     let (_files, paths) = files_to_import(&[("ocean.json", &set)]);
     let position = somewhere_in_the_window(&mut visual);
@@ -2337,7 +2311,6 @@ async fn an_entry_of_a_set_that_is_not_an_object_is_refused_on_its_own_row_namin
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     let set = theme_set(&[OCEAN_THEME, "7", PAPER_THEME]);
     let (_files, paths) = files_to_import(&[("entries.json", &set)]);
     let position = somewhere_in_the_window(&mut visual);
@@ -2388,7 +2361,6 @@ async fn replace_against_a_name_two_files_hold_is_refused_on_its_row_and_writes_
         r##"{"name": "ocean", "mode": "dark", "colors": {"background": "#000001"}}"##,
     );
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     let stored = theme_files();
     let deeper = r##"{"name": "Ocean", "mode": "dark", "colors": {"background": "#405060"}}"##;
     let set = theme_set(&[deeper]);
@@ -2422,7 +2394,6 @@ async fn an_unreadable_themes_folder_does_not_block_importing_other_kinds(cx: &m
     std::fs::write(adamantine_config::data_dir().join("themes"), "not a folder")
         .expect("the file is written");
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     let (_files, paths) = files_to_import(&[("lore.json", DROPPED_BOOK)]);
     let position = somewhere_in_the_window(&mut visual);
     drop_files(&mut visual, position, &paths);
@@ -2448,7 +2419,6 @@ async fn an_unreadable_themes_folder_holds_back_a_batch_with_a_theme_and_says_wh
     std::fs::write(adamantine_config::data_dir().join("themes"), "not a folder")
         .expect("the file is written");
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     let set = theme_set(&[OCEAN_THEME]);
     let (_files, paths) = files_to_import(&[("lore.json", DROPPED_BOOK), ("ocean.json", &set)]);
     let position = somewhere_in_the_window(&mut visual);
@@ -2481,7 +2451,6 @@ async fn a_dropped_master_export_shows_a_row_per_preset_and_stores_each_one(
     let _data_dir = isolated_data_dir();
     let (startup, _) = library_startup();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     let (_files, paths) = files_to_import(&[("master.json", MASTER_EXPORT)]);
     let position = somewhere_in_the_window(&mut visual);
 
@@ -2568,7 +2537,6 @@ async fn replacing_a_stored_preset_with_a_dropped_file_keeps_its_identity(cx: &m
     };
     let id = preset_store::create(&stored_database(), &stored).unwrap();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     let (_files, paths) = files_to_import(&[("chatml.json", INSTRUCT_FILE)]);
     let position = somewhere_in_the_window(&mut visual);
     drop_files(&mut visual, position, &paths);
@@ -2600,7 +2568,6 @@ async fn the_open_chat_uses_the_presets_and_prompts_of_an_import_that_ends_after
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, &mock_backend_url(&server), &[]);
     let (_files, paths) = files_to_import(&[
@@ -2685,7 +2652,6 @@ async fn only_an_import_that_stored_a_preset_builds_the_chat_from_the_presets_ag
     };
     adamantine_config::save(&config).expect("config is saved");
     let (view, mut visual) = open_visual_app_with_config(cx, config, startup);
-    allow_library_reads(&visual);
 
     for (name, contents, times) in [
         ("grace.json", DROPPED_CARD, 0),

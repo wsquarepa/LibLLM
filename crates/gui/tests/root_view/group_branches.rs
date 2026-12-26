@@ -24,7 +24,6 @@ fn open_group(
 ) -> (MockServer, Entity<AppView>, VisualTestContext, String) {
     let server = start_mock_backend(runtime);
     mount_replies(runtime, &server, replies);
-    cx.executor().allow_parking();
     let (view, visual, id) = open_group_with(
         cx,
         Config::default(),

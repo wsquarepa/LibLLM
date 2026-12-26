@@ -716,7 +716,6 @@ async fn an_import_replace_after_a_damaged_full_backup_says_so_in_its_status_and
     let feedback = capture_feedback(cx);
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_with_a_damaged_full_backup(cx);
-    allow_library_reads(&visual);
     let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
     let position = somewhere_in_the_window(&mut visual);
     drop_files(&mut visual, position, &paths);
@@ -1133,7 +1132,6 @@ async fn an_import_replace_while_the_backup_index_cannot_open_says_so_in_its_sta
     visual.update(|window, cx| window.clear_notifications(cx));
     advance_feedback_clock(&visual, Duration::from_secs(1));
     wait_until(&mut visual, |visual| toast_count(visual) == 0);
-    allow_library_reads(&visual);
     let (_files, paths) = files_to_import(&[("grace.json", DROPPED_CARD)]);
     let position = somewhere_in_the_window(&mut visual);
     drop_files(&mut visual, position, &paths);
@@ -1223,7 +1221,6 @@ async fn closing_the_window_after_a_chat_takes_a_backup_that_verifies_with_the_k
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual) =
         open_chatting(cx, &format!("{}/v1", server.uri()), encrypted_dir_startup());
@@ -1257,7 +1254,6 @@ async fn a_backup_that_fails_on_closing_is_reported_with_a_way_to_close_without_
     let feedback = capture_feedback(cx);
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual) =
         open_chatting(cx, &format!("{}/v1", server.uri()), encrypted_dir_startup());

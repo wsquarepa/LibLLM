@@ -1071,7 +1071,6 @@ async fn a_jump_into_the_open_session_while_it_generates_leaves_the_stored_branc
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Half of", " an answer"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, ids) = seeded_sessions(vec![
         ("Elsewhere", Session::default()),
@@ -1191,7 +1190,6 @@ async fn a_jump_drops_the_reason_a_reply_failed_only_when_it_moves_the_branch(
         &server,
         ResponseTemplate::new(200).set_body_string(broken_off),
     );
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(
         cx,
@@ -1300,7 +1298,6 @@ async fn sending_a_message_with_the_query_adds_it_to_the_group(cx: &mut TestAppC
     let runtime = Runtime::new().expect("test runtime starts");
     let server = start_mock_backend(&runtime);
     mount_replies(&runtime, &server, &["Over the bay."]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
     search(&mut visual, "beacon");
@@ -1594,7 +1591,6 @@ async fn a_hit_off_the_branch_while_the_reply_generates_says_to_wait_inline(
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Half of", " an answer"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, ids) = seeded_sessions(vec![("Crossroads", branched_session())]);
     let (view, mut visual) = open_chatting(cx, &stream.api_url, startup);
@@ -1753,7 +1749,6 @@ fn enter_hit_holding(view: &Entity<AppView>, visual: &mut VisualTestContext, tex
 async fn revealing_a_hit_on_the_branch_drops_the_line_a_refused_hit_left(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Half of", " an answer"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, _) = seeded_sessions(vec![("Crossroads", harbour_crossroads())]);
     let (view, mut visual) = open_chatting(cx, &stream.api_url, startup);
@@ -1781,7 +1776,6 @@ async fn revealing_a_hit_on_the_branch_drops_the_line_a_refused_hit_left(cx: &mu
 async fn a_reasoning_hit_in_the_session_generating_opens_its_reasoning(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Half of", " an answer"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, ids) = seeded(&[("Thoughtful", &THOUGHTFUL)]);
     let (view, mut visual) =
@@ -1808,7 +1802,6 @@ async fn a_reasoning_hit_in_the_session_generating_opens_its_reasoning(cx: &mut 
 async fn saying_why_a_hit_did_not_open_moves_no_hit_row(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Half of", " an answer"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, _) = seeded_sessions(vec![("Crossroads", harbour_crossroads())]);
     let (view, mut visual) = open_chatting(cx, &stream.api_url, startup);

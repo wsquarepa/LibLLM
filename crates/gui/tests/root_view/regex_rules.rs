@@ -127,7 +127,6 @@ fn open_regex_rules_in(
         rules,
     );
     visual.simulate_resize(size(px(width), px(720.)));
-    allow_library_reads(&visual);
     press_library_button(&mut visual);
     click(&mut visual, leak(rail_selector(Kind::RegexRule)));
     keys(&mut visual, filter_shortcut());
@@ -839,7 +838,6 @@ async fn a_refused_delete_in_the_narrow_details_is_raised_as_a_toast(cx: &mut Te
 async fn a_change_that_fails_after_the_library_closed_is_raised_as_a_toast(
     cx: &mut TestAppContext,
 ) {
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let feedback = capture_feedback(cx);
     let (view, mut visual, ids) = open_regex_rules(cx, &three_rules());
@@ -1406,7 +1404,6 @@ async fn startup_skips_enabled_invalid_rules_with_a_toast_that_opens_the_rules(
         rule("fine", "colour", "color", &[Scope::Display], true),
     ];
     let (view, mut visual) = open_chat_with_rules(cx, &rules);
-    allow_library_reads(&visual);
 
     assert_toast_text(&feedback, "2 regex rules skipped");
     assert_eq!(

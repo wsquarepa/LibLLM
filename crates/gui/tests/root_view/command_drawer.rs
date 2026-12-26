@@ -95,7 +95,6 @@ async fn the_drawer_shortcut_does_nothing_while_settings_or_the_library_is_open(
 ) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    allow_library_reads(&visual);
 
     for (name, open) in [
         (
@@ -190,7 +189,6 @@ async fn the_drawer_filters_by_name_alias_and_description(cx: &mut TestAppContex
 async fn new_and_enter_open_the_start_screen_and_leave_the_reply(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let messages = [(Role::User, "Hello"), (Role::Assistant, "Hi")];
     let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &messages);
@@ -211,7 +209,6 @@ fn assert_continues(cx: &mut TestAppContext, take: impl FnOnce(&mut VisualTestCo
     let runtime = Runtime::new().expect("test runtime starts");
     let server = start_mock_backend(&runtime);
     mount_replies(&runtime, &server, &[" there"]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let messages = [(Role::User, "Hello"), (Role::Assistant, "Hi")];
     let (view, mut visual, _id) = open_chat(cx, &mock_backend_url(&server), &messages);
@@ -272,7 +269,6 @@ async fn one_escape_closes_the_drawer_and_returns_to_the_composer(cx: &mut TestA
 async fn escape_in_the_drawer_leaves_the_reply_streaming(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["A partial reply"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, &stream.api_url, &[]);
     type_message(&mut visual, "Tell a story");
@@ -322,7 +318,6 @@ fn painted_over(visual: &mut VisualTestContext, area: Bounds<Pixels>, fill: Hsla
 async fn the_drawer_floats_over_the_status_line_without_moving_it(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["A partial reply"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, &stream.api_url, &[]);
 
@@ -510,7 +505,6 @@ async fn a_banner_leaves_send_in_the_smallest_window_and_an_error_stays_in_the_c
 async fn review_roles_opens_the_library_because_a_chat_keeps_its_roles(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _first, _second) = open_chat_with_unreadable_persona(cx);
-    allow_library_reads(&visual);
 
     click(&mut visual, REVIEW_SESSION_ROLES_SELECTOR);
 
@@ -699,7 +693,6 @@ async fn a_slash_typed_into_a_draft_does_not_open_the_drawer(cx: &mut TestAppCon
 async fn typing_two_slashes_sends_a_message_that_starts_with_one(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
 
@@ -959,7 +952,6 @@ async fn the_next_drawer_lists_what_the_library_saved_deleted_and_imported(
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) =
         open_chat_with_macros(cx, "http://127.0.0.1:9/v1", &[("first", "One")]);
-    allow_library_reads(&visual);
     assert_eq!(next_drawer(&view, &mut visual), ["first"]);
     click(&mut visual, LIBRARY_BUTTON_SELECTOR);
     click(&mut visual, leak(rail_selector(Kind::Macro)));
@@ -1073,7 +1065,6 @@ async fn without_macros_the_list_offers_new_macro_which_returns_to_the_composer(
 ) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    allow_library_reads(&visual);
     // Focus events, which open the drawer again, reach only an active window.
     activate_window(&mut visual);
     focus_composer(&mut visual);
@@ -1126,7 +1117,6 @@ async fn without_macros_the_list_offers_new_macro_which_returns_to_the_composer(
 async fn clicking_new_macro_opens_the_library_at_a_new_draft(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
-    allow_library_reads(&visual);
     focus_composer(&mut visual);
     type_into_focus(&mut visual, "/m ");
     settle_stored_work(&mut visual);
@@ -1142,7 +1132,6 @@ async fn enter_on_a_macro_typed_in_full_runs_it_and_tab_fills_it(cx: &mut TestAp
     let runtime = Runtime::new().expect("test runtime starts");
     let server = start_mock_backend(&runtime);
     mount_replies(&runtime, &server, &["ok"]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat_with_macros(
         cx,

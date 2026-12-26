@@ -456,7 +456,6 @@ async fn a_best_guess_states_its_similarity_and_compare_opens_the_presets_editor
         "a guess is not pressed on the user"
     );
 
-    allow_library_reads(&visual);
     click(&mut visual, TEMPLATE_COMPARE_SELECTOR);
     wait_until(&mut visual, |visual| {
         view.read_with(visual, |view, cx| {
@@ -503,7 +502,6 @@ async fn a_template_like_no_preset_offers_the_instruct_presets(cx: &mut TestAppC
     assert!(rendered(&mut visual, TEMPLATE_SWITCH_SELECTOR).is_none());
     assert!(!is_primary(&mut visual, TEMPLATE_OPEN_PRESETS_SELECTOR));
 
-    allow_library_reads(&visual);
     click(&mut visual, TEMPLATE_OPEN_PRESETS_SELECTOR);
     let default_row = leak(object_selector(
         Kind::InstructPreset,

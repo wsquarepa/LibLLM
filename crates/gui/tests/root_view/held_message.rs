@@ -550,7 +550,6 @@ async fn another_chat_and_the_way_back_show_no_room(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn a_reply_asked_for_over_the_room_is_followed(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
-    cx.executor().allow_parking();
     let asks: [(&str, Ask); 3] = [
         ("send", |visual| send(visual, "Go on")),
         ("continue", |visual| submit(visual, "/continue")),

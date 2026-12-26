@@ -106,7 +106,6 @@ async fn the_chat_connects_after_a_remembered_device_unlocks_like_after_a_typed_
         &server,
         ResponseTemplate::new(200).set_body_string(sse_body(&["Hello", " again"])),
     );
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     adamantine_config::save(&Config {
         api_url: Some(mock_backend_url(&server)),

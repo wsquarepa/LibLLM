@@ -33,7 +33,6 @@ async fn an_unsent_message_and_its_files_wait_in_the_session_they_were_made_in(
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, ids) = two_chats();
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
@@ -69,7 +68,6 @@ async fn an_unsent_message_and_its_files_wait_in_the_session_they_were_made_in(
 async fn files_are_attached_in_the_session_their_dialog_was_opened_in(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, ids) = two_chats();
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
@@ -94,7 +92,6 @@ async fn files_are_attached_in_the_session_their_dialog_was_opened_in(cx: &mut T
 async fn closing_the_window_over_an_unsent_message_asks_until_the_user_discards_it(
     cx: &mut TestAppContext,
 ) {
-    cx.executor().allow_parking();
     let feedback = capture_feedback(cx);
     for elsewhere in [false, true] {
         let _data_dir = isolated_data_dir();
@@ -141,7 +138,6 @@ async fn closing_the_window_over_an_unsent_message_asks_until_the_user_discards_
 async fn the_closing_question_names_every_place_that_holds_an_unsent_message(
     cx: &mut TestAppContext,
 ) {
-    cx.executor().allow_parking();
     let feedback = capture_feedback(cx);
     let _data_dir = isolated_data_dir();
     let (startup, ids) = two_chats();
@@ -203,7 +199,6 @@ fn let_a_close_end(
 
 #[gpui::test]
 async fn a_message_typed_while_the_window_closes_is_asked_about_too(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
     let feedback = capture_feedback(cx);
     for asks_again in [false, true] {
         let _data_dir = isolated_data_dir();
@@ -260,7 +255,6 @@ fn type_more_after_discarding(
 async fn cancelling_the_question_asked_after_a_discard_takes_the_discard_back(
     cx: &mut TestAppContext,
 ) {
-    cx.executor().allow_parking();
     let feedback = capture_feedback(cx);
     for elsewhere in [false, true] {
         let _data_dir = isolated_data_dir();
@@ -296,7 +290,6 @@ async fn cancelling_the_question_asked_after_a_discard_takes_the_discard_back(
 
 #[gpui::test]
 async fn a_question_that_is_cancelled_ends_the_close_that_waited(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
     let feedback = capture_feedback(cx);
     for escape in [false, true] {
         for cleared in [false, true] {
@@ -338,7 +331,6 @@ async fn a_question_that_is_cancelled_ends_the_close_that_waited(cx: &mut TestAp
 async fn a_message_sent_after_a_close_is_cancelled_gets_its_whole_reply(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Half"]), phase(&[" a reply"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, ids) = two_chats();
     let (view, mut visual) = open_chatting(cx, &stream.api_url, startup);
@@ -368,7 +360,6 @@ async fn a_message_sent_after_a_close_is_cancelled_gets_its_whole_reply(cx: &mut
 async fn a_quit_signal_closes_the_window_under_the_question_about_an_unsent_message(
     cx: &mut TestAppContext,
 ) {
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, ids) = two_chats();
     let (window, _view) = open_app_with(cx, Config::default(), startup);
@@ -432,7 +423,6 @@ fn dispatch_click(visual: &mut VisualTestContext, position: Point<Pixels>) {
 
 #[gpui::test]
 async fn the_unsent_message_of_a_deleted_session_goes_with_it(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
     for elsewhere in [false, true] {
         let _data_dir = isolated_data_dir();
         let (startup, ids) = two_chats();
@@ -458,7 +448,6 @@ async fn the_unsent_message_of_a_deleted_session_goes_with_it(cx: &mut TestAppCo
 async fn a_draft_of_the_start_screen_waits_there_with_its_files(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, ids) = two_chats();
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
@@ -553,7 +542,6 @@ async fn a_first_send_is_sent_once_when_another_session_is_opened_before_it_is_s
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     for turn in [Turn::Row, Turn::Hit] {
         let _data_dir = isolated_data_dir();
         let (startup, ids) = two_chats();
@@ -581,7 +569,6 @@ async fn a_first_send_is_sent_once_when_another_session_is_opened_before_its_own
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     for turn in [Turn::NewSession, Turn::Row, Turn::Hit] {
         for steps in 0..6 {
             let _data_dir = isolated_data_dir();
@@ -619,7 +606,6 @@ async fn a_first_send_is_sent_once_when_another_session_is_opened_before_its_own
 async fn closing_after_a_first_send_stores_the_message_and_asks_nothing(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let feedback = capture_feedback(cx);
     for asks_again in [false, true] {
         for steps in [None, Some(0), Some(1), Some(2), Some(3), Some(4), Some(5)] {
@@ -688,7 +674,6 @@ async fn a_first_send_that_fails_behind_another_session_says_where_the_message_i
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let feedback = capture_feedback(cx);
     let places = |visual: &mut VisualTestContext| {
         draw_again(visual);
@@ -746,7 +731,6 @@ async fn a_first_send_that_fails_behind_another_session_says_where_the_message_i
 async fn a_first_send_that_fails_behind_a_chat_from_the_wizard_says_why(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let feedback = capture_feedback(cx);
     let _data_dir = isolated_data_dir();
     let startup = startup_after(|db| {

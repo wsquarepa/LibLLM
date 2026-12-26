@@ -74,7 +74,6 @@ async fn a_reply_that_breaks_off_is_kept_with_the_reason_and_retry_makes_a_sibli
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
-    cx.executor().allow_parking();
     for (ending, reason) in [
         (
             SERVER_ERROR,
@@ -114,7 +113,6 @@ async fn a_reply_that_breaks_off_is_kept_with_the_reason_and_retry_makes_a_sibli
 async fn the_composer_has_the_keyboard_after_retry_is_pressed_by_key(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = backend_that_fails_once(&runtime, "Half a", SERVER_ERROR, &["Whole answer"]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &mock_backend_url(&server), &[]);
     send_message(&view, &mut visual, "Hello");
@@ -131,7 +129,6 @@ async fn the_composer_has_the_keyboard_after_retry_is_pressed_by_key(cx: &mut Te
 async fn a_failed_continue_keeps_both_parts_and_retry_continues_from_them(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = backend_that_fails_once(&runtime, " a time", SERVER_ERROR, &[" there was"]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(
         cx,
@@ -170,7 +167,6 @@ async fn a_members_reply_that_breaks_off_is_kept_under_their_name_and_retry_asks
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = backend_that_fails_once(&runtime, "Half a", SERVER_ERROR, &["Whole", "More"]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_group_with(
         cx,
@@ -208,7 +204,6 @@ async fn a_members_reply_that_breaks_off_is_kept_under_their_name_and_retry_asks
 async fn a_members_reply_that_cannot_be_stored_keeps_their_name(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, "Half a");
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_group_with(
         cx,
@@ -231,7 +226,6 @@ async fn a_members_reply_that_cannot_be_stored_keeps_their_name(cx: &mut TestApp
 async fn a_partial_reply_that_cannot_be_stored_is_offered_to_save(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = backend_that_fails_once(&runtime, "Half a", SERVER_ERROR, &[]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &mock_backend_url(&server), &[]);
     refuse_replies();
@@ -290,7 +284,6 @@ fn assert_drawn_until_stored(view: &Entity<AppView>, visual: &mut VisualTestCont
 #[gpui::test]
 async fn a_long_reply_stays_drawn_while_it_is_stored(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
-    cx.executor().allow_parking();
     // Longer than the markdown view parses before the next frame.
     let reply = "word ".repeat(1000).trim_end().to_owned();
     for saved_by_hand in [true, false] {
@@ -333,7 +326,6 @@ async fn enter_while_a_reply_is_saved_costs_neither_the_reply_nor_the_message(
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = backend_that_fails_once(&runtime, "Half a", SERVER_ERROR, &["Whole"]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &mock_backend_url(&server), &[]);
     refuse_replies();
@@ -378,7 +370,6 @@ async fn what_a_save_holds_back_says_so_and_keeps_its_text(cx: &mut TestAppConte
     const WAITS: &str = "Wait for the reply to be saved.";
     let runtime = Runtime::new().expect("test runtime starts");
     let server = backend_that_fails_once(&runtime, "Half a", SERVER_ERROR, &[]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(
         cx,
@@ -442,7 +433,6 @@ async fn a_stopped_server_is_named_once_in_plain_words(cx: &mut TestAppContext) 
         .expect("port is bound");
     let address = unused.local_addr().expect("local address").to_string();
     drop(unused);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &format!("http://ann:hunter2@{address}/v1"), &[]);
 
@@ -469,7 +459,6 @@ async fn a_failure_the_connection_settings_set_right_opens_them_from_its_line(
         .expect("port is bound");
     let address = unused.local_addr().expect("local address").to_string();
     drop(unused);
-    cx.executor().allow_parking();
     for window in [NARROWEST, WIDE] {
         let _data_dir = isolated_data_dir();
         let (view, mut visual, _) = open_chat(cx, &format!("http://{address}/v1"), &[]);
@@ -505,7 +494,6 @@ async fn open_settings_is_an_icon_where_its_label_would_leave_the_reason_no_room
 ) {
     const LEAST_WORDS: Pixels = px(100.);
     let _data_dir = isolated_data_dir();
-    cx.executor().allow_parking();
     let (view, mut visual, _) = open_chat(cx, "http://127.0.0.1:9/v1", &[]);
     send_message(&view, &mut visual, "Anyone home?");
 
@@ -543,7 +531,6 @@ async fn a_failure_no_setting_sets_right_offers_only_retry(cx: &mut TestAppConte
             .respond_with(ResponseTemplate::new(503))
             .mount(&server),
     );
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &mock_backend_url(&server), &[]);
 
@@ -560,7 +547,6 @@ async fn a_reply_that_starts_and_fails_moves_nothing_and_its_reason_covers_none_
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
-    cx.executor().allow_parking();
     let long = ["A line of the reply."; 60].join("\n\n");
     for window in [(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT), (1200., 800.)] {
         let stream = ScriptedStream::failing(&runtime, vec![vec![long.clone()]]);
@@ -602,7 +588,6 @@ async fn a_reply_that_starts_and_fails_moves_nothing_and_its_reason_covers_none_
 async fn an_error_raised_while_a_reply_is_written_is_shown_at_once(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Once"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &stream.api_url, &FOUR_MESSAGES);
     Database::open(&adamantine_config::data_dir().join("data.db"), None)
@@ -637,7 +622,6 @@ async fn details_scrolls_the_raw_error_under_the_words_and_copies_both(cx: &mut 
         &server,
         ResponseTemplate::new(500).set_body_string(body),
     );
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let feedback = capture_feedback(cx);
     let (view, mut visual, _) = open_chat(cx, &mock_backend_url(&server), &[]);
@@ -684,7 +668,6 @@ async fn details_scrolls_the_raw_error_under_the_words_and_copies_both(cx: &mut 
 async fn the_reason_goes_with_the_branch_it_is_about(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = backend_that_fails_once(&runtime, "Half a", SERVER_ERROR, &[]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(
         cx,
@@ -710,7 +693,6 @@ async fn closing_the_window_stores_what_arrived_of_the_reply_before_the_close_ba
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Half a"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &stream.api_url, &[]);
     type_message(&mut visual, "Hello");
@@ -736,7 +718,6 @@ async fn closing_the_window_stores_what_arrived_of_the_reply_before_the_close_ba
 async fn closing_the_window_waits_for_the_reply_of_the_session_just_left(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Half a"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, ids) = seeded_startup(&[("Other", 0), ("Busy", 0)]);
     let (view, mut visual) = open_chatting(cx, &stream.api_url, startup);
@@ -775,7 +756,6 @@ async fn closing_the_window_waits_for_the_reply_of_the_session_just_left(cx: &mu
 async fn a_quit_from_the_platform_stores_what_arrived_of_the_reply(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Half a"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &stream.api_url, &[]);
     type_message(&mut visual, "Hello");
@@ -801,7 +781,6 @@ async fn a_second_close_right_after_the_first_still_stores_what_arrived_of_the_r
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Half a"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &stream.api_url, &[]);
     type_message(&mut visual, "Hello");
@@ -835,7 +814,6 @@ async fn a_reply_that_cannot_be_stored_on_closing_keeps_the_window_open_with_sav
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Half a"])]);
-    cx.executor().allow_parking();
     let feedback = capture_feedback(cx);
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
@@ -869,7 +847,6 @@ async fn a_reply_that_cannot_be_stored_on_closing_keeps_the_window_open_with_sav
 async fn a_quit_signal_closes_over_a_reply_that_cannot_be_stored(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Half a"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
     type_message(&mut visual, "Hello");
@@ -892,7 +869,6 @@ async fn leaving_a_reply_that_is_not_stored_for_another_session_asks_first(
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, "Half a");
-    cx.executor().allow_parking();
     for saved_before in [false, true] {
         let _data_dir = isolated_data_dir();
         let (startup, ids) = seeded_startup(&[("Other", 0), ("Open", 0)]);
@@ -926,7 +902,6 @@ async fn leaving_a_reply_that_is_not_stored_for_another_session_asks_first(
 #[gpui::test]
 async fn what_a_turn_left_for_another_session_cannot_store_is_in_a_report(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
-    cx.executor().allow_parking();
     let feedback = capture_feedback(cx);
     for (title, text) in [
         ("A reply is not saved", "Half a"),
@@ -971,7 +946,6 @@ async fn an_unsaved_reply_that_something_else_takes_the_place_of_is_in_a_report(
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, "Half a");
-    cx.executor().allow_parking();
     let feedback = capture_feedback(cx);
     for way in ["next message", "/retry", "branch switch", "hit"] {
         let _data_dir = isolated_data_dir();
@@ -1007,7 +981,6 @@ async fn a_reply_cut_short_by_the_next_request_that_cannot_be_stored_is_in_a_rep
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Half a"])]);
-    cx.executor().allow_parking();
     let feedback = capture_feedback(cx);
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
@@ -1033,7 +1006,6 @@ async fn a_reply_keeps_its_row_and_save_when_the_request_waiting_behind_it_is_re
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Half a"])]);
-    cx.executor().allow_parking();
     let feedback = capture_feedback(cx);
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &stream.api_url, &FOUR_MESSAGES);
@@ -1061,7 +1033,6 @@ async fn a_reply_keeps_its_row_and_save_when_the_request_waiting_behind_it_is_re
 async fn deleting_the_open_session_says_nothing_of_what_it_had_not_stored(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, "Half a");
-    cx.executor().allow_parking();
     let feedback = capture_feedback(cx);
     for unsaved in ["reply", "edit"] {
         let _data_dir = isolated_data_dir();
@@ -1093,7 +1064,6 @@ async fn a_refused_edit_leaves_an_unsaved_reply_its_reason_and_closing_names_bot
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, "Half a");
-    cx.executor().allow_parking();
     let feedback = capture_feedback(cx);
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &mock_backend_url(&server), &FOUR_MESSAGES);

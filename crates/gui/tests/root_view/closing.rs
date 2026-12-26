@@ -336,7 +336,6 @@ fn assert_dismissed_over_what_ends<const N: usize>(
     asks: Asks,
     ending: [Ends; N],
 ) {
-    cx.executor().allow_parking();
     let shown = capture_feedback(cx);
     let mut failures = Vec::new();
     for ends in ending {
@@ -440,7 +439,6 @@ async fn a_save_that_returns_to_settings_leaves_the_question_over_the_library(
 ) {
     let _data_dir = isolated_data_dir();
     let mut app = open_app(cx, Ends::Save);
-    allow_library_reads(&app.visual);
     app.type_message();
     open_settings_at(&mut app.visual, Section::Generation);
     let edit = leak(preset_edit_selector(PresetKind::Instruct));
@@ -464,7 +462,6 @@ async fn a_save_that_returns_to_settings_leaves_the_question_over_the_library(
 async fn a_draft_corrected_while_its_refused_save_runs_is_stored_on_closing(
     cx: &mut TestAppContext,
 ) {
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let mut app = open_app(cx, Ends::RefusedSave);
     let running = app.ask_over(Asks::Draft, Ends::RefusedSave);
@@ -504,7 +501,6 @@ fn discard_the_rest(app: &mut App) {
 async fn a_rest_discarded_over_a_save_that_is_refused_is_asked_about_with_the_whole_draft(
     cx: &mut TestAppContext,
 ) {
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let mut app = open_app(cx, Ends::RefusedSave);
     let running = app.ask_over(Asks::Draft, Ends::RefusedSave);
@@ -524,7 +520,6 @@ async fn a_rest_discarded_over_a_save_that_is_refused_is_asked_about_with_the_wh
 /// The guard asked about the rest alone, and by then it is about the whole draft.
 #[gpui::test]
 async fn a_save_refused_beneath_the_guard_has_the_guard_ask_again(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
     let shown = capture_feedback(cx);
     let _data_dir = isolated_data_dir();
     let mut app = open_app(cx, Ends::RefusedSave);
@@ -544,7 +539,6 @@ async fn a_save_refused_beneath_the_guard_has_the_guard_ask_again(cx: &mut TestA
 
 #[gpui::test]
 async fn a_rest_discarded_over_a_save_goes_once_that_is_stored(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let mut app = open_app(cx, Ends::Save);
     let Running::Write(held) = app.ask_over(Asks::Draft, Ends::Save) else {
@@ -602,7 +596,6 @@ async fn a_discarded_rest_is_asked_about_again_only_if_the_question_about_a_mess
 
 #[gpui::test]
 async fn a_held_quit_shortcut_waits_for_a_save_that_closes_the_window(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let mut app = open_app(cx, Ends::Save);
     let window = app_window(&app);
@@ -636,7 +629,6 @@ fn app_window(app: &App) -> WindowHandle<Root> {
 async fn a_quit_signal_over_a_save_that_closes_the_window_still_takes_the_backup(
     cx: &mut TestAppContext,
 ) {
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let mut app = open_app(cx, Ends::Save);
     app.open_editor();

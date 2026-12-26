@@ -19,7 +19,6 @@ use crate::support::*;
 async fn slash_clear_returns_to_the_start_screen_and_clears_the_composer(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
 
@@ -42,7 +41,6 @@ async fn slash_retry_adds_a_reply_branch(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = start_mock_backend(&runtime);
     mount_replies(&runtime, &server, &["first answer", "second answer"]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
     send_message(&view, &mut visual, "Hello");
@@ -64,7 +62,6 @@ async fn macro_commands_send_and_store_the_expansion(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
     mount_replies(&runtime, &server, &["ok", "ok"]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat_configured_with_rules(
         cx,
@@ -134,7 +131,6 @@ async fn macro_commands_send_and_store_the_expansion(cx: &mut TestAppContext) {
 async fn an_unknown_or_invalid_macro_keeps_the_draft_and_sends_nothing(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat_with_macros(
         cx,
@@ -168,7 +164,6 @@ async fn an_unknown_or_invalid_macro_keeps_the_draft_and_sends_nothing(cx: &mut 
 async fn changing_the_draft_drops_a_pending_macro_result(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) =
         open_chat_with_macros(cx, &mock_backend_url(&server), &[("greet", "Hello {{1}}!")]);
@@ -206,7 +201,6 @@ async fn changing_the_draft_drops_a_pending_macro_result(cx: &mut TestAppContext
 async fn a_macro_looked_up_in_one_session_is_not_run_in_another(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, ids) = seeded_startup(&[("First", 0), ("Second", 0)]);
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
@@ -240,7 +234,6 @@ async fn a_macro_looked_up_in_one_session_is_not_run_in_another(cx: &mut TestApp
 async fn editing_a_user_message_does_not_run_a_macro(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) =
         open_chat(cx, &mock_backend_url(&server), &[(Role::User, "Original")]);
@@ -262,7 +255,6 @@ async fn editing_a_user_message_does_not_run_a_macro(cx: &mut TestAppContext) {
 async fn a_double_slash_sends_a_message_that_starts_with_a_slash(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
 
@@ -309,7 +301,6 @@ async fn typing_a_slash_lists_every_command_and_each_letter_narrows_the_list(
 async fn with_send_with_enter_off_enter_adds_a_line_and_shift_enter_sends(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat_sending_with_shift_enter(cx, &server);
     type_message(&mut visual, "first line");
@@ -338,7 +329,6 @@ async fn with_send_with_enter_off_the_primary_modifier_and_enter_still_send(
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat_sending_with_shift_enter(cx, &server);
     type_message(&mut visual, "hi");
@@ -356,7 +346,6 @@ async fn with_send_with_enter_off_shift_enter_runs_the_highlighted_command(
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat_sending_with_shift_enter(cx, &server);
     paste_into_composer(&mut visual, "/cle");
@@ -390,7 +379,6 @@ async fn up_down_and_tab_choose_and_complete_a_suggestion(cx: &mut TestAppContex
 async fn one_enter_runs_the_highlighted_command_and_tab_only_completes_it(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
     paste_into_composer(&mut visual, "/cle");

@@ -130,7 +130,6 @@ async fn a_selection_ends_once_a_message_in_it_is_out_of_view(cx: &mut TestAppCo
 async fn a_text_changed_out_of_view_is_right_when_it_comes_into_view(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, "Fine.");
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_messages(cx, &mock_backend_url(&server), 40);
     let first = |visual: &mut VisualTestContext| {

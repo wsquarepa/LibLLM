@@ -201,7 +201,6 @@ async fn hovering_a_tick_previews_its_prompt_to_the_left_of_the_rail(cx: &mut Te
 async fn the_rail_follows_the_messages_as_they_are_sent(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, "A reply");
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(
         cx,

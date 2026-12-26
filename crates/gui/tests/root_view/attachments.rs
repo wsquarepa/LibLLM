@@ -229,7 +229,6 @@ async fn a_file_that_takes_the_message_over_its_cap_is_refused_as_it_is_added(
     let runtime = Runtime::new().expect("test runtime starts");
     let _data_dir = isolated_data_dir();
     let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
-    cx.executor().allow_parking();
     let mut config = Config::default();
     config.files.per_message_bytes = 10;
     let (view, mut visual, _) = open_chat_configured(cx, config, &mock_backend_url(&server), &[]);
@@ -256,7 +255,6 @@ async fn the_cap_keeps_the_files_attached_first_whichever_is_read_first(cx: &mut
     let _data_dir = isolated_data_dir();
     let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
     let held = hold_slow_counts(&runtime, &server);
-    cx.executor().allow_parking();
     let mut config = Config::default();
     config.files.per_message_bytes = 10;
     let (view, mut visual, _) = open_chat_configured(cx, config, &held.api_url, &[]);
@@ -715,7 +713,6 @@ async fn a_send_refused_while_its_prompt_is_built_stores_nothing(cx: &mut TestAp
     let runtime = Runtime::new().expect("test runtime starts");
     let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
     mount_replies(&runtime, &server, &["Read it."]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, _) = startup_with_roles(&[]);
     save_chat_config(&server, None);
@@ -752,7 +749,6 @@ async fn removing_a_file_being_read_decides_the_file_read_after_it(cx: &mut Test
     let _data_dir = isolated_data_dir();
     let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
     let held = hold_slow_counts(&runtime, &server);
-    cx.executor().allow_parking();
     let (view, mut visual, _) = open_chat(cx, &held.api_url, &[]);
     wait_for_strip_reading(&view, &mut visual, "7 / 8,192 tokens");
     let (_files, paths) = files_on_disk(&[("slow.md", "slow words"), ("fast.md", "fast")]);
@@ -795,7 +791,6 @@ fn open_chat_with_stored_file(
 ) -> (Entity<AppView>, VisualTestContext, wiremock::MockServer) {
     let server = probed_server(runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
     mount_replies(runtime, &server, &["Read it."]);
-    cx.executor().allow_parking();
     let snapshot = build_snapshot_body("notes.md", text);
     let (view, mut visual, _) = open_chat(
         cx,
@@ -1113,7 +1108,6 @@ fn open_chat_over_stored_file(
 ) -> (Entity<AppView>, VisualTestContext, String, MockServer) {
     let server = probed_server(runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
     mount_replies(runtime, &server, &["Read it."]);
-    cx.executor().allow_parking();
     let snapshot = build_snapshot_body("notes.md", STORED_TEXT);
     let (view, mut visual, id) = open_chat_configured(
         cx,
@@ -1339,7 +1333,6 @@ async fn the_viewer_follows_a_summary_condensing_makes(cx: &mut TestAppContext) 
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, "Fine.");
     let held = HeldSummaries::start(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_long_chat_over_stored_file(cx, &held, &server);
     send(&mut visual, "Go on");
@@ -1391,7 +1384,6 @@ async fn the_viewer_keeps_no_summary_room_for_a_draft_with_no_session(cx: &mut T
     let runtime = Runtime::new().expect("test runtime starts");
     let _data_dir = isolated_data_dir();
     let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
-    cx.executor().allow_parking();
     let config = Config {
         api_url: Some(mock_backend_url(&server)),
         ..Config::default()
@@ -1573,7 +1565,6 @@ async fn files_no_importer_reads_attach_wherever_they_are_dropped_and_any_other_
     let runtime = Runtime::new().expect("test runtime starts");
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, _server) = open_counting_chat(cx, &runtime, &[(Role::User, "Hello")]);
-    allow_library_reads(&visual);
     let (_files, paths) = files_on_disk(&[("ledger.csv", "zebra"), ("grace.json", DROPPED_CARD)]);
     let messages = rendered(&mut visual, MESSAGE_LIST_SELECTOR)
         .expect("the messages are shown")
@@ -2059,7 +2050,6 @@ async fn a_drop_of_several_files_keeps_them_under_the_cap_in_the_order_dropped(
     let _data_dir = isolated_data_dir();
     let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
     let held = hold_slow_counts(&runtime, &server);
-    cx.executor().allow_parking();
     let mut config = Config::default();
     config.files.per_message_bytes = 10;
     let (view, mut visual, _) = open_chat_configured(cx, config, &held.api_url, &[]);
@@ -2246,7 +2236,6 @@ async fn stopping_a_condensing_leaves_the_summary_the_viewer_asked_for_to_finish
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, "Fine.");
     let held = HeldSummaries::start(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_long_chat_over_stored_file(cx, &held, &server);
     open_stored_viewer(&view, &mut visual);

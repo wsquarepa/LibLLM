@@ -75,7 +75,6 @@ async fn a_streamed_reply_appears_as_it_arrives_and_is_stored(cx: &mut TestAppCo
         &runtime,
         vec![phase(&["Hello"]), phase(&[" wor"]), phase(&["ld"])],
     );
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &stream.api_url, &[]);
 
@@ -121,7 +120,6 @@ async fn a_streamed_reply_appears_as_it_arrives_and_is_stored(cx: &mut TestAppCo
 async fn stopping_mid_stream_keeps_the_partial_reply_as_a_branch(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Once upon", " a time"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &stream.api_url, &[]);
     type_message(&mut visual, "Tell a story");
@@ -148,7 +146,6 @@ async fn stopping_mid_stream_keeps_the_partial_reply_as_a_branch(cx: &mut TestAp
 async fn double_clicking_send_does_not_stop_the_reply_it_started(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Hello"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
     type_message(&mut visual, "Say hello");
@@ -168,7 +165,6 @@ async fn continuing_a_reply_streams_its_extension_and_keeps_the_original_branch(
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&[" a time"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(
         cx,
@@ -199,7 +195,6 @@ async fn continuing_a_reply_streams_its_extension_and_keeps_the_original_branch(
 async fn escape_stops_generation(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Partial"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &stream.api_url, &[]);
     type_message(&mut visual, "Go on");
@@ -227,7 +222,6 @@ async fn a_server_error_is_shown_under_the_messages_with_url_and_status(cx: &mut
         &server,
         ResponseTemplate::new(500).set_body_string("model exploded"),
     );
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let feedback = capture_feedback(cx);
     let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
@@ -269,7 +263,6 @@ async fn a_failure_before_the_server_answers_names_the_url_and_offers_a_retry(
         .expect("port is bound");
     let api_url = format!("http://{}/v1", unused.local_addr().expect("local address"));
     drop(unused);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &api_url, &[]);
     type_message(&mut visual, "Anyone home?");
@@ -297,7 +290,6 @@ async fn the_first_message_of_an_empty_store_starts_a_session_and_is_sent_once(
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let startup = plaintext_startup();
     save_chat_config(&server, None);
@@ -328,7 +320,6 @@ async fn a_first_message_whose_session_cannot_be_created_stays_in_the_composer(
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let startup = plaintext_startup();
     save_chat_config(&server, Some(&PersonaId::generate()));
@@ -385,7 +376,6 @@ async fn a_chat_without_loaded_settings_says_why_it_cannot_send_and_keeps_the_te
         &server,
         ResponseTemplate::new(200).set_body_string(sse_body(&["ok"])),
     );
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, ids) = seeded_startup(&[("Chat", 0)]);
     std::fs::write(adamantine_config::config_path(), "tls_skip_verify = nope\n")
@@ -469,7 +459,6 @@ async fn a_bearer_token_set_in_settings_is_sent_with_the_next_chat_request(
             .respond_with(ResponseTemplate::new(200).set_body_string(sse_body(&["Welcome"])))
             .mount(&server),
     );
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &mock_backend_url(&server), &[]);
     type_message(&mut visual, "Let me in");
@@ -518,7 +507,6 @@ async fn an_empty_reply_shows_a_retry_and_keeps_only_the_user_message(cx: &mut T
     let runtime = Runtime::new().expect("test runtime starts");
     let server = start_mock_backend(&runtime);
     mount_replies(&runtime, &server, &["", "Here now"]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
 
@@ -548,7 +536,6 @@ async fn a_reply_the_receive_rules_remove_says_so_and_keeps_only_the_user_messag
     let runtime = Runtime::new().expect("test runtime starts");
     let server = start_mock_backend(&runtime);
     mount_replies(&runtime, &server, &["<junk>"]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat_configured_with_rules(
         cx,
@@ -591,7 +578,6 @@ async fn retrying_a_failed_reply_answers_the_stored_message_without_sending_it_a
         &server,
         ResponseTemplate::new(200).set_body_string(sse_body(&["Ready", " now"])),
     );
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
     type_message(&mut visual, "Are you up?");
@@ -632,7 +618,6 @@ async fn switching_sessions_mid_generation_keeps_the_partial_reply_in_the_first(
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Half of", " an answer"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, ids) = seeded_startup(&[("Other", 0), ("Busy", 0)]);
     let (view, mut visual) = open_chatting(cx, &stream.api_url, startup);
@@ -685,7 +670,6 @@ async fn opening_another_session_leaves_nothing_of_the_former_whatever_it_was_do
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
-    cx.executor().allow_parking();
     for moment in [
         Moment::Waiting,
         Moment::Replying,
@@ -789,7 +773,6 @@ async fn showing_the_open_session_again_keeps_a_retried_reply_off_the_screen(
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["New answer"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(
         cx,
@@ -829,7 +812,6 @@ async fn a_message_is_stored_exactly_as_typed_including_its_outer_whitespace(
         &server,
         ResponseTemplate::new(200).set_body_string(sse_body(&["ok"])),
     );
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
 
@@ -852,7 +834,6 @@ async fn switching_sessions_before_the_request_starts_sends_no_request(cx: &mut 
         &server,
         ResponseTemplate::new(200).set_body_string(sse_body(&["Answer"])),
     );
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, ids) = seeded_startup(&[("Other", 0), ("Busy", 0)]);
     let (view, mut visual) = open_chatting(cx, &format!("{}/v1", server.uri()), startup);
@@ -897,7 +878,6 @@ async fn shift_enter_adds_a_line_and_enter_sends_every_line(cx: &mut TestAppCont
         &server,
         ResponseTemplate::new(200).set_body_string(sse_body(&["ok"])),
     );
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
     focus_composer(&mut visual);
@@ -959,7 +939,6 @@ async fn the_list_follows_new_text_only_while_it_is_at_the_bottom(cx: &mut TestA
     let more: Vec<String> = (0..40).map(|line| format!("more {line}\n")).collect();
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![long_reply, more]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
     type_message(&mut visual, "Write a lot");
@@ -1015,7 +994,6 @@ async fn a_server_probed_at_startup_gives_the_strip_its_context_size_and_tokeniz
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, 1280);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
 
     let (view, mut visual, _) = open_chat(
@@ -1038,7 +1016,6 @@ async fn the_strip_names_the_configured_limit_when_it_is_smaller_than_the_server
     const SERVER_CONTEXT_SIZE: usize = 32_768;
     let runtime = Runtime::new().expect("test runtime starts");
     let server = probed_server(&runtime, SERVER_CONTEXT_SIZE, 11);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let config = Config {
         summarization: SummarizationConfig {
@@ -1060,7 +1037,6 @@ async fn the_strip_names_the_configured_limit_when_it_is_smaller_than_the_server
 async fn the_strip_recounts_the_whole_prompt_as_the_draft_changes(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, 0);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(
         cx,
@@ -1118,7 +1094,6 @@ async fn changing_the_server_url_in_settings_probes_the_new_server(cx: &mut Test
     let runtime = Runtime::new().expect("test runtime starts");
     let first = probed_server(&runtime, PROBED_CONTEXT_SIZE, 11);
     let second = probed_server(&runtime, MOCK_CONTEXT_SIZE, 22);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &mock_backend_url(&first), &[]);
     wait_for_strip_reading(&view, &mut visual, "11 / 8,192 tokens");
@@ -1144,7 +1119,6 @@ async fn a_probe_of_a_replaced_server_is_ignored(cx: &mut TestAppContext) {
         request.starts_with("GET /v1/models ")
     });
     let fast = probed_server(&runtime, MOCK_CONTEXT_SIZE, 22);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &held.api_url, &[]);
     open_settings_at(&mut visual, Section::Connection);
@@ -1181,7 +1155,6 @@ async fn a_probe_of_a_replaced_server_is_ignored(cx: &mut TestAppContext) {
 async fn a_setting_that_leaves_the_connection_alone_does_not_probe_again(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, 11);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &mock_backend_url(&server), &[]);
     wait_for_strip_reading(&view, &mut visual, "11 / 8,192 tokens");
@@ -1215,7 +1188,6 @@ async fn a_tokenizer_that_stops_answering_leaves_an_estimate_until_a_probe_finds
             })
             .mount(&server),
     );
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &mock_backend_url(&server), &[]);
     wait_for_strip_reading(&view, &mut visual, "5,000 / 131,072 tokens");
@@ -1253,7 +1225,6 @@ async fn a_server_down_at_startup_is_probed_again_at_the_next_count(cx: &mut Tes
             .mount(&server),
     );
     mock_props_and_tokenizer(&runtime, &server, PROBED_CONTEXT_SIZE, 11);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &mock_backend_url(&server), &[]);
     wait_until(&mut visual, |visual| {
@@ -1275,7 +1246,6 @@ async fn typing_while_the_server_is_down_probes_it_once_per_pause(cx: &mut TestA
     let runtime = Runtime::new().expect("test runtime starts");
     let server = runtime.block_on(MockServer::start());
     mock_models(&runtime, &server, ResponseTemplate::new(503));
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &mock_backend_url(&server), &[]);
     let wait_for_failed_probe = |visual: &mut VisualTestContext| {
@@ -1323,7 +1293,6 @@ async fn keyboard_only_unlock_create_send_stop_retry_and_switch_branches(cx: &mu
             .mount(&server),
     );
     mount_replies(&runtime, &server, &["The retried reply"]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let startup = encrypted_dir_startup();
     let (view, mut visual) = open_chatting(cx, &format!("{}/v1", server.uri()), startup);
@@ -1413,7 +1382,6 @@ async fn keyboard_only_unlock_create_send_stop_retry_and_switch_branches(cx: &mu
 async fn a_message_naming_a_path_with_nothing_attached_is_sent_as_typed(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &mock_backend_url(&server), &[]);
 
@@ -1444,7 +1412,6 @@ fn send_in(view: &Entity<AppView>, visual: &mut VisualTestContext, session: &str
 async fn each_turn_renders_the_linked_prompt_and_the_card_as_they_are_now(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let dir = adamantine_config::data_dir();
     let mut db = adamantine_app::data_dir::set_up_plaintext(&dir)

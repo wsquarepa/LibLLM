@@ -1126,7 +1126,6 @@ async fn a_dismissed_fallback_toast_is_not_raised_again_by_a_reapply_that_falls_
 const THEMES_RAIL: &str = "library-rail-theme";
 
 fn show_themes(visual: &mut VisualTestContext) {
-    allow_library_reads(visual);
     press_library_button(visual);
     click(visual, THEMES_RAIL);
 }
@@ -1351,7 +1350,6 @@ async fn an_invalid_chosen_theme_falls_back_and_its_toast_opens_themes(cx: &mut 
         [r#"The theme "Paper" could not be loaded, so Light is shown"#]
     );
     assert_eq!(config_text(), written);
-    allow_library_reads(&visual);
     advance_feedback_clock(&visual, Duration::from_secs(1));
     click(&mut visual, "theme-fallback-open-themes");
     assert!(rendered(&mut visual, "library-theme-invalid-paper.json").is_some());
@@ -1371,7 +1369,6 @@ async fn opening_themes_from_a_toast_preserves_an_outside_editors_return_path(
         ..
     } = open_with_theme_files(cx, config, &[]);
 
-    allow_library_reads(&visual);
     view.update(&mut visual, |view, cx| {
         view.open_system_prompt_editor(
             SystemPromptEditorStart::Duplicate(ASSISTANT_SYSTEM_PROMPT_ID),
@@ -1404,7 +1401,6 @@ async fn the_invalid_themes_toast_opens_the_list_of_themes(cx: &mut TestAppConte
         &[("broken.json", b"not-json".to_vec())],
     );
 
-    allow_library_reads(&visual);
     advance_feedback_clock(&visual, Duration::from_secs(1));
     click(&mut visual, "themes-not-loaded-open-themes");
     assert!(rendered(&mut visual, "library-theme-invalid-broken.json").is_some());
@@ -1597,7 +1593,6 @@ async fn the_themes_rail_entry_scrolls_into_view_at_the_minimum_window_size(
     let Opened { mut visual, .. } = open_with_theme_files(cx, Config::default(), &[]);
     visual.simulate_resize(size(px(MIN_WINDOW_WIDTH), px(MIN_WINDOW_HEIGHT)));
     visual.run_until_parked();
-    allow_library_reads(&visual);
     press_library_button(&mut visual);
 
     keys(
@@ -2451,7 +2446,6 @@ async fn edit_beside_the_appearance_select_opens_the_chosen_theme_or_a_duplicate
     let Opened {
         view, mut visual, ..
     } = open_showing_paper(cx);
-    allow_library_reads(&visual);
 
     open_settings_at(&mut visual, Section::Appearance);
     click(&mut visual, THEME_SELECT_EDIT_SELECTOR);

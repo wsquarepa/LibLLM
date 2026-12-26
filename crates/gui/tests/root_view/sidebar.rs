@@ -385,7 +385,6 @@ async fn a_row_without_a_character_shows_a_monogram_of_its_name(cx: &mut TestApp
 async fn a_rows_preview_follows_the_reply_that_arrives(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
 
@@ -525,7 +524,6 @@ async fn the_library_button_opens_the_library(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
 
-    allow_library_reads(&visual);
     click(&mut visual, LIBRARY_BUTTON_SELECTOR);
 
     assert!(view.read_with(&visual, |view, _| view.library().is_some()));
@@ -564,7 +562,6 @@ async fn a_chat_made_from_the_empty_list_leaves_the_keyboard_working(cx: &mut Te
     drop(db);
     let (view, mut visual) = open_visual_app_with(cx, launch::acquire(&Target::explicit(&dir)));
 
-    allow_library_reads(&visual);
     open_wizard(&view, &mut visual);
     wait_until(&mut visual, |visual| {
         wizard_value(&view, visual, |wizard, cx| {
@@ -958,7 +955,6 @@ fn open_with_a_focused_row(
 async fn the_new_item_key_in_the_session_list_focuses_the_start_screen(cx: &mut TestAppContext) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _ids) = open_with_a_focused_row(cx);
-    allow_library_reads(&visual);
 
     keys(&mut visual, NEW_ITEM_KEYS);
 
@@ -974,7 +970,6 @@ async fn the_new_item_key_in_an_empty_session_list_focuses_the_start_screen(
 ) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
-    allow_library_reads(&visual);
     keys(&mut visual, PANE_FOCUS_KEYS[0]);
 
     keys(&mut visual, NEW_ITEM_KEYS);

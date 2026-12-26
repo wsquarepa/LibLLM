@@ -70,7 +70,6 @@ async fn a_reply_that_crosses_the_trigger_is_condensed_and_shown_as_a_summary_ro
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, &long("story").repeat(3));
     summaries(&runtime, &server, summary_reply(), None);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat_configured(
         cx,
@@ -143,7 +142,6 @@ fn assert_drawn_until_condensed(
 #[gpui::test]
 async fn the_rows_under_a_new_summary_keep_their_focus_and_text(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
-    cx.executor().allow_parking();
     // Longer than the markdown view parses before the next frame.
     let reply = "word ".repeat(1000).trim_end().to_owned();
     let long = long("story");
@@ -291,7 +289,6 @@ async fn a_send_during_condensing_waits_and_carries_the_new_summary(cx: &mut Tes
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, &long("story").repeat(3));
     let held = HeldSummaries::start(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat_configured(
         cx,
@@ -349,7 +346,6 @@ async fn a_send_that_waited_for_condensing_counts_its_own_message_before_it_goes
             && request.contains("Fine.")
             && !request.contains("Another")
     });
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (one, two) = (long("one"), long("two"));
     let (view, mut visual, id) = open_chat_configured(
@@ -393,7 +389,6 @@ fn cancelling_a_waiting_send_sends_without_a_summary(
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, &long("story").repeat(3));
     let held = HeldSummaries::start(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat_configured(
         cx,
@@ -457,7 +452,6 @@ impl WaitingSend {
         let runtime = Runtime::new().expect("test runtime starts");
         let server = streaming_backend(&runtime, &long("story").repeat(3));
         let held = HeldSummaries::start(&runtime);
-        cx.executor().allow_parking();
         let data_dir = isolated_data_dir();
         let (view, mut visual, id) = open_chat_configured(
             cx,
@@ -647,7 +641,6 @@ async fn a_stop_while_it_is_counted_whether_condensing_is_due_ends_the_waiting_s
     let counts = HeldReplies::start(&runtime, &server, |request| {
         request.starts_with("POST /tokenize ") && request.contains("Fine.")
     });
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let texts = [long("one"), long("two")];
     let (view, mut visual, id) = open_chat_configured(
@@ -680,7 +673,6 @@ async fn a_stop_while_the_finished_summary_is_stored_lets_the_send_go_on(cx: &mu
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, "Fine.");
     let held = HeldSummaries::start(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let texts = [long("one"), long("two"), long("three"), long("four")];
     let (view, mut visual, id) = open_chat_configured(
@@ -800,7 +792,6 @@ async fn escape_just_after_condensing_ends_stops_the_waiting_send(cx: &mut TestA
     let reply = HeldReplies::start(&runtime, &server, |request| {
         asks_for_a_reply(request) && request.contains("Another")
     });
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat_configured(
         cx,
@@ -853,7 +844,6 @@ async fn the_condensing_retry_says_why_it_waits(cx: &mut TestAppContext) {
             .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(600)))
             .mount(&server),
     );
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (first, second) = (long("one"), long("two"));
     let (third, fourth) = (long("three"), long("four"));
@@ -911,7 +901,6 @@ async fn a_failed_condensing_lets_the_send_through_and_offers_retry_and_details(
     );
     summaries(&runtime, &server, summary_reply(), None);
     let feedback = capture_feedback(cx);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (first, second) = (long("one"), long("two"));
     let (third, fourth) = (long("three"), long("four"));
@@ -982,7 +971,6 @@ async fn a_prompt_that_cannot_be_counted_after_a_reply_shows_no_condensing_failu
             })
             .mount(&server),
     );
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat_configured(
         cx,
@@ -1022,7 +1010,6 @@ async fn an_unsaved_reply_waits_for_a_retried_condensing_before_it_is_saved(
         None,
     );
     let held = HeldSummaries::start(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let texts = [long("one"), long("two"), long("three"), long("four")];
     let (view, mut visual, id) = open_chat_configured(
@@ -1093,7 +1080,6 @@ async fn while_a_reply_streams_condensing_cannot_be_retried_and_stop_stops_the_r
         Some(1),
     );
     summaries(&runtime, &server, summary_reply(), None);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let texts = [long("one"), long("two"), long("three"), long("four")];
     let (view, mut visual, id) = open_chat_configured(
@@ -1136,7 +1122,6 @@ async fn retrying_a_reply_over_the_trigger_condenses_the_branch_above_it_first(
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, "Fine.");
     summaries(&runtime, &server, summary_reply(), None);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let texts = [long("one"), long("two"), long("three"), long("four")];
     let mut config = condensing();
@@ -1177,7 +1162,6 @@ async fn continuing_a_reply_over_the_trigger_condenses_first(cx: &mut TestAppCon
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, "Fine.");
     summaries(&runtime, &server, summary_reply(), None);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let texts = [long("one"), long("two"), long("three"), long("four")];
     let (view, mut visual, id) = open_chat_configured(
@@ -1220,7 +1204,6 @@ async fn a_send_over_the_trigger_condenses_first_without_splitting_a_message_fro
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, "Fine.");
     summaries(&runtime, &server, summary_reply(), None);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (first, second, fifth) = (long("one"), long("two"), long("five"));
     let snapshot = build_snapshot_body("notes.txt", "NOTES TEXT");
@@ -1262,7 +1245,6 @@ async fn a_send_whose_files_alone_cross_the_trigger_condenses_first(cx: &mut Tes
     let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, 0);
     stream_replies(&runtime, &server, "Fine.");
     summaries(&runtime, &server, summary_reply(), None);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat_configured(
         cx,
@@ -1304,7 +1286,6 @@ async fn a_refused_send_puts_its_files_back_first_and_under_the_cap(cx: &mut Tes
     let runtime = Runtime::new().expect("test runtime starts");
     let server = probed_server(&runtime, PROBED_CONTEXT_SIZE, 0);
     stream_replies(&runtime, &server, "Fine.");
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let words = format!("{COUNTED_WORD} ").repeat(700);
     let mut config = Config::default();
@@ -1355,7 +1336,6 @@ async fn a_second_condensing_sends_the_previous_summary(cx: &mut TestAppContext)
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, "Fine.");
     summaries(&runtime, &server, summary_reply(), None);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let texts = [long("one"), long("two"), long("three"), long("four")];
     let (_view, mut visual, id) = open_chat_configured(
@@ -1388,7 +1368,6 @@ async fn with_condensing_off_nothing_is_condensed(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, &long("story").repeat(3));
     summaries(&runtime, &server, summary_reply(), None);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let mut config = condensing();
     config.summarization.enabled = false;
@@ -1536,7 +1515,6 @@ async fn editing_a_summary_in_place_sends_the_edited_text_on_the_next_turn(
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, "Fine.");
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(
         cx,
@@ -1590,7 +1568,6 @@ async fn regenerating_a_summary_reuses_its_range_and_a_waiting_send_sees_it(
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, "Fine.");
     let held = HeldSummaries::start(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let mut config = condensing_at(&held);
     config.summarization.enabled = false;
@@ -1665,7 +1642,6 @@ async fn a_failed_summary_regeneration_keeps_the_text_and_reports_on_its_row(
         ResponseTemplate::new(500).set_body_string("summarizer down"),
         None,
     );
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(
         cx,
@@ -1702,7 +1678,6 @@ async fn a_failed_summary_regeneration_moves_no_message_and_its_details_stay_in_
         ResponseTemplate::new(500).set_body_string("summarizer down"),
         None,
     );
-    cx.executor().allow_parking();
     let feedback = capture_feedback(cx);
     for (width, height) in [(1200., 800.), NARROWEST] {
         let _data_dir = isolated_data_dir();
@@ -1761,7 +1736,6 @@ async fn regenerate_says_that_it_waits_for_the_condensing_under_way(cx: &mut Tes
     let held = HeldReplies::start(&runtime, &server, |request| {
         request.contains("/completions")
     });
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (_view, mut visual, _) = open_chat(
         cx,
@@ -1794,7 +1768,6 @@ async fn editing_a_summary_whose_regeneration_failed_clears_the_failure(cx: &mut
         ResponseTemplate::new(500).set_body_string("summarizer down"),
         None,
     );
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(
         cx,
@@ -1827,7 +1800,6 @@ async fn enter_in_a_summary_editor_while_a_reply_streams_says_why_it_is_not_save
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Half a"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(
         cx,
@@ -1861,7 +1833,6 @@ async fn the_condensing_request_carries_each_files_summary_in_place_of_its_file_
     let server = streaming_backend(&runtime, "Fine.");
     file_summaries(&runtime, &server, file_summary_reply(NOTES_SUMMARY), None);
     summaries(&runtime, &server, summary_reply(), None);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let texts = [long("one"), long("two"), long("three"), long("four")];
     let snapshot = build_snapshot_body("notes.txt", "NOTES TEXT");
@@ -1912,7 +1883,6 @@ async fn no_file_summary_is_asked_for_before_condensing_needs_it(cx: &mut TestAp
     let server = streaming_backend(&runtime, "Fine.");
     file_summaries(&runtime, &server, file_summary_reply(NOTES_SUMMARY), None);
     summaries(&runtime, &server, summary_reply(), None);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let snapshot = build_snapshot_body("notes.txt", "NOTES TEXT");
     let (view, mut visual, id) = open_chat_configured(
@@ -1946,7 +1916,6 @@ async fn a_failed_or_empty_file_summary_is_condensed_as_unavailable_and_keeps_it
     );
     file_summaries(&runtime, &server, file_summary_reply(" \n "), None);
     summaries(&runtime, &server, summary_reply(), None);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let texts = [long("one"), long("two"), long("three"), long("four")];
     let (alpha, beta) = (
@@ -1999,7 +1968,6 @@ async fn a_file_too_large_to_summarize_is_failed_without_a_request(cx: &mut Test
     let server = streaming_backend(&runtime, "Fine.");
     file_summaries(&runtime, &server, file_summary_reply(NOTES_SUMMARY), None);
     summaries(&runtime, &server, summary_reply(), None);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     // About 1640 estimated tokens: within the 2048-token context limit, so it is attached, but
     // over the 1504 a summary request leaves it beside its 512-token reply and 32-token pad.
@@ -2058,7 +2026,6 @@ async fn identical_file_content_is_summarized_once_per_session_across_a_restart(
     let server = streaming_backend(&runtime, "Fine.");
     file_summaries(&runtime, &server, file_summary_reply(NOTES_SUMMARY), None);
     summaries(&runtime, &server, summary_reply(), None);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let texts = [long("one"), long("two"), long("three"), long("four")];
     let (notes, copy) = (
@@ -2123,7 +2090,6 @@ async fn cancelling_condensing_stores_no_file_summary_and_the_next_makes_it(
     });
     file_summaries(&runtime, &server, file_summary_reply(NOTES_SUMMARY), None);
     summaries(&runtime, &server, summary_reply(), None);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let texts = [long("one"), long("two"), long("three"), long("four")];
     let snapshot = build_snapshot_body("notes.txt", "NOTES TEXT");
@@ -2173,7 +2139,6 @@ async fn a_fork_carries_the_file_summaries_so_it_asks_for_none_again(cx: &mut Te
     let server = streaming_backend(&runtime, "Fine.");
     file_summaries(&runtime, &server, file_summary_reply(NOTES_SUMMARY), None);
     summaries(&runtime, &server, summary_reply(), None);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let mut config = condensing();
     config.summarization.keep_last = 1;
@@ -2256,7 +2221,6 @@ async fn regenerating_a_summary_carries_the_file_summary_of_a_snapshot_in_its_ra
     let server = streaming_backend(&runtime, "Fine.");
     file_summaries(&runtime, &server, file_summary_reply(NOTES_SUMMARY), None);
     summaries(&runtime, &server, summary_reply(), None);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (_view, mut visual, id, row) = open_summary_over_a_file(cx, &mock_backend_url(&server));
 
@@ -2287,7 +2251,6 @@ async fn cancelling_a_regeneration_stores_no_file_summary_and_the_next_makes_it(
     let held = HeldReplies::start(&runtime, &server, asks_for_a_file_summary);
     file_summaries(&runtime, &server, file_summary_reply(NOTES_SUMMARY), None);
     summaries(&runtime, &server, summary_reply(), None);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id, row) = open_summary_over_a_file(cx, &held.api_url);
     click(&mut visual, leak(summary_regenerate_selector(row)));
@@ -2333,7 +2296,6 @@ async fn a_failed_regenerate_keeps_the_stored_summary_and_condensing_still_uses_
     let crashed = ResponseTemplate::new(500).set_body_string("model crashed");
     file_summaries(&runtime, &server, crashed, None);
     summaries(&runtime, &server, summary_reply(), None);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let texts = [long("one"), long("two"), long("three"), long("four")];
     let snapshot = build_snapshot_body("notes.md", STORED_TEXT);

@@ -2,9 +2,9 @@
 //! the window, mock servers, waiting on the GUI's runtime and driving the views.
 //!
 //! wiremock needs a tokio reactor that GPUI's test executor lacks, so each test owns a
-//! `tokio::runtime::Runtime` for its mock server and calls `cx.executor().allow_parking()`
-//! before awaiting a view task that waits on the GUI's own runtime. A helper used by one
-//! module stays in that module.
+//! `tokio::runtime::Runtime` for its mock server. Opening the app allows the test executor to
+//! park while a view task waits on the GUI's own runtime. A helper used by one module stays in
+//! that module.
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -308,8 +308,9 @@ pub(crate) fn start_app(
         }
     });
     // Opening a session reads the Sampling preset chip's choices on the GUI's tokio runtime,
-    // and a read can finish before the test first waits for it. The test executor accepts that
-    // wake only if parking was already allowed.
+    // and the Library reads there as soon as it opens. Such a read can finish before the test
+    // first waits for it, and the test executor accepts that wake only if parking was already
+    // allowed.
     cx.executor().allow_parking();
     let clock = cx.update(|cx| {
         cx.try_global::<TestClock>()
@@ -599,7 +600,6 @@ pub(crate) fn wait_until(
     visual: &mut VisualTestContext,
     mut done: impl FnMut(&mut VisualTestContext) -> bool,
 ) {
-    visual.executor().allow_parking();
     for _ in 0..WAIT_STEPS {
         visual.run_until_parked();
         if done(visual) {
@@ -2467,7 +2467,6 @@ pub(crate) fn wait_for_turn_prompt_preview(
     pane: &Entity<TurnPromptPreviewPane>,
     expected: impl Fn(Option<PreviewSourceKind>, &str) -> bool,
 ) {
-    visual.executor().allow_parking();
     let mut last = None;
     for _ in 0..STRIP_WAIT_STEPS {
         visual.executor().advance_clock(COUNT_PAUSE);
@@ -2777,7 +2776,6 @@ pub(crate) fn settle_config_writes(cx: &mut TestAppContext) {
             .is_ok_and(|busy| busy == Some(true))
         })
     };
-    cx.executor().allow_parking();
     for _ in 0..WAIT_STEPS {
         cx.run_until_parked();
         if !busy(cx) {
@@ -3507,13 +3505,6 @@ pub(crate) fn save(visual: &mut VisualTestContext) {
     press(visual, SAVE_DRAFT_KEYS);
 }
 
-/// The Library reads on the GUI's tokio runtime as soon as it opens, and a read can finish
-/// before the test first waits for it. The test executor accepts that wake only if parking was
-/// already allowed, so call this before anything that opens the Library.
-pub(crate) fn allow_library_reads(visual: &VisualTestContext) {
-    visual.executor().allow_parking();
-}
-
 /// Opens the Library in a window `width` wide and waits for it to load.
 pub(crate) fn open_library(
     cx: &mut TestAppContext,
@@ -3524,7 +3515,6 @@ pub(crate) fn open_library(
     cx.simulate_window_resize(window.into(), size(px(width), px(720.)));
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
-    allow_library_reads(&visual);
     press_library_button(&mut visual);
     settle_stored_work(&mut visual);
     (window, view, visual)
@@ -3863,7 +3853,6 @@ pub(crate) fn wizard_value<T>(
 pub(crate) fn open_wizard(view: &Entity<AppView>, visual: &mut VisualTestContext) {
     // GPUI tells focus listeners nothing while a window is inactive.
     activate_window(visual);
-    allow_library_reads(visual);
     if open_id(view, visual).is_some() {
         press_new_chat_button(visual);
     }
@@ -4208,7 +4197,6 @@ pub(crate) fn open_counting_chat(
 ) {
     let server = probed_server(runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
     mount_replies(runtime, &server, &["Read it."]);
-    cx.executor().allow_parking();
     let (view, mut visual, id) = open_chat(cx, &mock_backend_url(&server), messages);
     wait_for_strip(&view, &mut visual, |strip| {
         strip == format!("{BASE_TOKENS} / 8,192 tokens")

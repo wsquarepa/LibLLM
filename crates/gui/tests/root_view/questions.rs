@@ -252,7 +252,6 @@ async fn every_question_opens_on_cancel_and_takes_the_same_keys(cx: &mut TestApp
         ..Config::default()
     };
     let (view, mut visual) = open_chatting_configured(cx, config, "http://127.0.0.1:9/v1", startup);
-    allow_library_reads(&visual);
     visual.simulate_resize(size(px(WIDE_WINDOW), px(720.)));
     let (_files, cards) = files_to_import(&[("ada.json", ADA_CARD)]);
     let (_copy_dir, copy) = plaintext_copy_with_session("copied", "From the file");

@@ -38,7 +38,6 @@ async fn retrying_a_reply_adds_a_second_one_shown_as_2_of_2_and_previous_shows_t
     let runtime = Runtime::new().expect("test runtime starts");
     let server = start_mock_backend(&runtime);
     mount_replies(&runtime, &server, &["first answer", "second answer"]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
     send_message(&view, &mut visual, "Hello");
@@ -83,7 +82,6 @@ async fn editing_a_user_message_branches_and_answers_it_and_the_old_branch_stays
     let runtime = Runtime::new().expect("test runtime starts");
     let server = start_mock_backend(&runtime);
     mount_replies(&runtime, &server, &["alpha", "beta"]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
     send_message(&view, &mut visual, "Tell me");
@@ -116,7 +114,6 @@ async fn send_commits_a_user_messages_edit_and_escape_cancels_it(cx: &mut TestAp
     let runtime = Runtime::new().expect("test runtime starts");
     let server = start_mock_backend(&runtime);
     mount_replies(&runtime, &server, &["alpha", "beta"]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
     send_message(&view, &mut visual, "Tell me");
@@ -149,7 +146,6 @@ async fn sending_an_unchanged_edit_of_the_last_message_resends_it_as_a_new_versi
     let runtime = Runtime::new().expect("test runtime starts");
     let server = start_mock_backend(&runtime);
     mount_replies(&runtime, &server, &["alpha", "beta"]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
     send_message(&view, &mut visual, "Tell me");
@@ -174,7 +170,6 @@ async fn editing_an_assistant_message_branches_without_sending_a_request(cx: &mu
     let runtime = Runtime::new().expect("test runtime starts");
     let server = start_mock_backend(&runtime);
     mount_replies(&runtime, &server, &["alpha"]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
     send_message(&view, &mut visual, "Hello");
@@ -206,7 +201,6 @@ async fn after_switching_to_branch_1_of_2_the_next_message_sends_exactly_that_br
     let runtime = Runtime::new().expect("test runtime starts");
     let server = start_mock_backend(&runtime);
     mount_replies(&runtime, &server, &["alpha", "beta", "gamma"]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
     send_message(&view, &mut visual, "Opening question");
@@ -241,7 +235,6 @@ async fn a_branch_switch_waits_for_the_write_lock_without_blocking_the_window(
     let runtime = Runtime::new().expect("test runtime starts");
     let server = start_mock_backend(&runtime);
     mount_replies(&runtime, &server, &["alpha", "beta"]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
     send_message(&view, &mut visual, "Opening question");
@@ -268,7 +261,6 @@ async fn a_branch_switch_that_cannot_be_stored_says_why_in_the_chat(cx: &mut Tes
     let runtime = Runtime::new().expect("test runtime starts");
     let server = start_mock_backend(&runtime);
     mount_replies(&runtime, &server, &["alpha", "beta"]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
     send_message(&view, &mut visual, "Opening question");
@@ -313,7 +305,6 @@ async fn an_edit_made_while_a_reply_streams_is_sent_once_the_reply_is_stopped(
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Half of", " an answer"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(
         cx,
@@ -363,7 +354,6 @@ async fn retrying_an_earlier_reply_while_another_streams_stops_it_and_asks_for_t
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Half of", " an answer"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &stream.api_url, &FOUR_MESSAGES);
     click(&mut visual, leak(retry_row_selector(3)));
@@ -400,7 +390,6 @@ async fn a_failed_retry_of_a_reply_offers_retry_that_asks_for_a_sibling_again(
             .mount(&server),
     );
     mount_replies(&runtime, &server, &["new answer"]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(
         cx,
@@ -438,7 +427,6 @@ async fn a_refused_edit_goes_back_to_the_composer_with_its_typed_text(cx: &mut T
     let runtime = Runtime::new().expect("test runtime starts");
     let server = start_mock_backend(&runtime);
     mount_replies(&runtime, &server, &["alpha"]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &format!("{}/v1", server.uri()), &[]);
     send_message(&view, &mut visual, "Tell me");
@@ -468,7 +456,6 @@ async fn a_refused_edit_goes_back_to_the_composer_with_its_typed_text(cx: &mut T
 async fn edit_is_offered_again_once_the_message_sent_is_stored(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Half of"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(
         cx,
@@ -505,7 +492,6 @@ async fn copy_takes_the_text_as_shown_while_edit_starts_from_the_stored_text(
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, _) = startup_with_chosen_roles(
         &[(Role::Assistant, "Good day, {{user}}. Shall we compute?")],
@@ -553,7 +539,6 @@ async fn a_display_rule_changes_the_shown_text_but_not_the_stored_text_or_the_ne
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat_showing_with_rules(
         cx,

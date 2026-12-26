@@ -327,7 +327,6 @@ fn open_chat_with_sent_file(
 ) -> (Entity<AppView>, VisualTestContext, String, MockServer) {
     let server = probed_server(runtime, PROBED_CONTEXT_SIZE, BASE_TOKENS);
     mount_replies(runtime, &server, &["Read it again."]);
-    cx.executor().allow_parking();
     let snapshot = build_snapshot_body("notes.md", "NOTES TEXT");
     let (view, mut visual, id) = open_chat_configured(
         cx,

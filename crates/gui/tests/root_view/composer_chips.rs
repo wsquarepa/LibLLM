@@ -135,7 +135,6 @@ async fn replacing_a_deleted_character_changes_the_session_and_the_next_prompt_c
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, id) = startup_with_deleted_character(&[], Some("Charles"));
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
@@ -262,7 +261,6 @@ async fn new_chats_start_with_the_default_persona_and_the_prompt_carries_it(
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, first) = startup_with_roles(&[]);
     save_chat_config(&server, Some(&persona_id(CHARLES_NAME)));
@@ -367,7 +365,6 @@ async fn the_arrows_skip_an_unreadable_card_row_so_f2_opens_no_editor_for_it(
     import_card(&stored_database(), GRACE_CARD);
     corrupt_stored_card("Bob Builder");
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
 
     click(&mut visual, CHOOSE_CHARACTER_SELECTOR);
     assert!(rendered(&mut visual, leak(character_option("Bob Builder"))).is_some());
@@ -427,7 +424,6 @@ async fn review_roles_opens_the_library_and_no_chip_menu(cx: &mut TestAppContext
     let _data_dir = isolated_data_dir();
     let (startup, first) = startup_with_chosen_roles(&[], Some(ADA_NAME), Some(CHARLES_NAME));
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     new_blank_chat(&view, &mut visual);
     corrupt_stored_persona(CHARLES_NAME);
     click_row(&mut visual, &first);
@@ -442,7 +438,6 @@ async fn review_roles_opens_the_library_and_no_chip_menu(cx: &mut TestAppContext
 async fn escape_closes_a_chip_menu_without_stopping_the_reply(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Once"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, _) = startup_with_roles(&[]);
     adamantine_config::save(&Config {
@@ -473,7 +468,6 @@ async fn choosing_a_sampling_preset_relinks_the_session_from_the_next_request(
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, id, creative) = startup_with_preset();
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
@@ -493,7 +487,6 @@ async fn choosing_a_sampling_preset_relinks_the_session_from_the_next_request(
 async fn a_retry_asked_for_right_after_choosing_a_preset_is_asked_with_it(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, id, creative) = startup_with_preset();
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
@@ -941,7 +934,6 @@ async fn choosing_a_prompt_relinks_the_session_and_a_character_session_keeps_its
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, id, muse) = startup_with_prompts_for(Some("Ada Lovelace"));
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
@@ -990,7 +982,6 @@ async fn new_from_the_chip_links_the_saved_prompt_and_returns_to_the_chat(cx: &m
     let _data_dir = isolated_data_dir();
     let (startup, id, _) = startup_with_prompts();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
 
     click(&mut visual, PROMPT_CHIP_SELECTOR);
     click(&mut visual, PROMPT_NEW_SELECTOR);
@@ -1016,7 +1007,6 @@ async fn duplicate_from_the_chip_copies_the_row_without_picking_it_first(cx: &mu
     let _data_dir = isolated_data_dir();
     let (startup, id, muse) = startup_with_prompts();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     click(&mut visual, PROMPT_CHIP_SELECTOR);
     click(&mut visual, leak(prompt_duplicate_selector(muse)));
     wait_until(&mut visual, |visual| {
@@ -1038,7 +1028,6 @@ async fn cancelling_an_editor_opened_from_the_chip_links_nothing(cx: &mut TestAp
     let _data_dir = isolated_data_dir();
     let (startup, id, _) = startup_with_prompts();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
 
     click(&mut visual, PROMPT_CHIP_SELECTOR);
     click(&mut visual, PROMPT_NEW_SELECTOR);
@@ -1057,7 +1046,6 @@ async fn edit_from_the_chip_opens_an_unlinked_prompt_and_keeps_the_link(cx: &mut
     let _data_dir = isolated_data_dir();
     let (startup, id, muse) = startup_with_prompts();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     click(&mut visual, PROMPT_CHIP_SELECTOR);
     click(&mut visual, leak(prompt_edit_selector(muse)));
     wait_until(&mut visual, |visual| {
@@ -1088,7 +1076,6 @@ async fn the_chip_says_when_a_card_overrides_or_extends_the_prompt_or_a_group_ma
     let _data_dir = isolated_data_dir();
     let (startup, _, _) = startup_with_prompts();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
 
     for (name, line) in [
         ("Ada Lovelace", None),
@@ -1127,7 +1114,6 @@ async fn the_chip_says_when_a_card_overrides_or_extends_the_prompt_or_a_group_ma
 
     new_chat_with(&view, &mut visual, "Grace Hopper");
     click(&mut visual, PROMPT_CHIP_SELECTOR);
-    allow_library_reads(&visual);
     click(&mut visual, PROMPT_EDIT_CHARACTER_SELECTOR);
     wait_until(&mut visual, |visual| !library_closed(&view, visual));
     assert_eq!(
@@ -1145,7 +1131,6 @@ async fn edit_character_in_the_prompt_menu_says_when_its_card_was_deleted_since(
     let (startup, _, _) = startup_with_prompts_for(Some("Grace Hopper"));
     let shown = capture_feedback(cx);
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     click(&mut visual, PROMPT_CHIP_SELECTOR);
     rusqlite::Connection::open(adamantine_config::data_dir().join("data.db"))
         .expect("the database opens")
@@ -1155,7 +1140,6 @@ async fn edit_character_in_the_prompt_menu_says_when_its_card_was_deleted_since(
         )
         .expect("Grace is deleted");
 
-    allow_library_reads(&visual);
     click(&mut visual, PROMPT_EDIT_CHARACTER_SELECTOR);
     wait_until(&mut visual, |_| !shown.borrow().is_empty());
 
@@ -1273,7 +1257,6 @@ async fn the_note_is_stored_when_the_menu_closes_and_the_next_turn_carries_it(
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, id, _) = startup_with_prompts_for(Some("Ada Lovelace"));
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
@@ -1483,7 +1466,6 @@ async fn a_one_character_session_shows_its_cards_note_read_only(cx: &mut TestApp
         .expect("session is stored");
     drop(db);
     let (view, mut visual) = open_visual_app_with(cx, launch::acquire(&Target::explicit(&dir)));
-    allow_library_reads(&visual);
 
     click(&mut visual, PROMPT_CHIP_SELECTOR);
     assert!(rendered(&mut visual, PROMPT_CARD_NOTE_SELECTOR).is_none());
@@ -1901,7 +1883,6 @@ fn open_with_a_refused_note(
 
 #[gpui::test]
 async fn a_note_refused_on_closing_is_asked_about_once(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
     let shown = capture_feedback(cx);
     for reopened in [false, true] {
         let _data_dir = isolated_data_dir();
@@ -1940,7 +1921,6 @@ async fn a_note_refused_on_closing_is_asked_about_once(cx: &mut TestAppContext) 
 
 #[gpui::test]
 async fn closing_names_every_session_whose_note_was_refused(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let shown = capture_feedback(cx);
     let (startup, ids) = two_chats();
@@ -1972,7 +1952,6 @@ async fn closing_names_every_session_whose_note_was_refused(cx: &mut TestAppCont
 
 #[gpui::test]
 async fn the_refused_note_of_a_deleted_session_goes_with_it(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let shown = capture_feedback(cx);
     let (startup, ids) = two_chats();
@@ -2081,7 +2060,6 @@ async fn f2_edits_the_highlighted_row_and_new_item_keys_start_a_new_one_in_the_c
     let _data_dir = isolated_data_dir();
     let (startup, _) = startup_with_deleted_character(&[], None);
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
 
     click(&mut visual, CHOOSE_CHARACTER_SELECTOR);
     press(&mut visual, "f2");

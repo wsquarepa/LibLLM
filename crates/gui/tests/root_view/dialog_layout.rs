@@ -312,7 +312,6 @@ fn open_everything(cx: &mut TestAppContext) -> (Entity<AppView>, VisualTestConte
     take_points(BACKUP_POINTS);
     let (view, mut visual) = open_visual_app_with(cx, startup);
     activate_window(&mut visual);
-    allow_library_reads(&visual);
     (view, visual)
 }
 

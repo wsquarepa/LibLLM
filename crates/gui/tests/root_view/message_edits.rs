@@ -41,7 +41,6 @@ fn is_kept(view: &Entity<AppView>, visual: &VisualTestContext, id: &str, text: &
 
 #[gpui::test]
 async fn a_row_edit_is_stored_without_a_connection(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
     for (role, stored) in [
         (
             Role::Assistant,
@@ -85,7 +84,6 @@ async fn an_edit_saved_while_a_reply_streams_waits_in_its_editor_and_the_reply_g
     cx: &mut TestAppContext,
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
-    cx.executor().allow_parking();
     for window in [size(px(520.), px(400.)), size(px(1200.), px(800.))] {
         let stream = ScriptedStream::start(&runtime, vec![phase(&["Half a"]), phase(&[" reply"])]);
         let _data_dir = isolated_data_dir();
@@ -137,7 +135,6 @@ async fn a_retry_that_waits_for_the_reply_it_stopped_does_not_take_the_place_of_
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let stream = ScriptedStream::start(&runtime, vec![phase(&["Half a"])]);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &stream.api_url, &FOUR_MESSAGES);
     visual.simulate_resize(size(px(1200.), px(1200.)));
@@ -158,7 +155,6 @@ async fn a_retry_that_waits_for_the_reply_it_stopped_does_not_take_the_place_of_
 
 #[gpui::test]
 async fn edit_is_not_offered_while_the_branch_moves(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, _) = two_chats();
     let (view, mut visual) = open_chatting(cx, "http://127.0.0.1:9/v1", startup);
@@ -182,7 +178,6 @@ async fn edit_is_not_offered_while_the_branch_moves(cx: &mut TestAppContext) {
 async fn an_edit_that_is_being_stored_or_fails_keeps_its_editor_and_nothing_moves(
     cx: &mut TestAppContext,
 ) {
-    cx.executor().allow_parking();
     for window in [size(px(520.), px(400.)), size(px(1200.), px(800.))] {
         let _data_dir = isolated_data_dir();
         let (view, mut visual, id) = open_chat(
@@ -288,7 +283,6 @@ fn leave(way: &str, visual: &mut VisualTestContext, other: &str) {
 async fn leaving_an_edit_for_another_session_asks_before_anything_is_stored(
     cx: &mut TestAppContext,
 ) {
-    cx.executor().allow_parking();
     let both = ["its row", "a hit in it", "Fork", "New session"];
     let in_composer = both.map(|way| (Place::Composer, way));
     // No command runs while the composer holds an edit.
@@ -332,7 +326,6 @@ async fn leaving_an_edit_for_another_session_asks_before_anything_is_stored(
 async fn an_open_session_that_cannot_be_loaded_says_so_and_its_edit_is_in_a_report(
     cx: &mut TestAppContext,
 ) {
-    cx.executor().allow_parking();
     let feedback = capture_feedback(cx);
     for place in [Place::Row, Place::Composer] {
         let _data_dir = isolated_data_dir();
@@ -359,7 +352,6 @@ async fn an_open_session_that_cannot_be_loaded_says_so_and_its_edit_is_in_a_repo
 async fn an_edit_marks_its_message_and_the_line_under_the_composer_says_what_enter_does(
     cx: &mut TestAppContext,
 ) {
-    cx.executor().allow_parking();
     for (place, edited, other, hint) in [
         (Place::Row, 3, 2, "Enter to save the edit, Esc to cancel"),
         (
@@ -396,7 +388,6 @@ async fn an_edit_marks_its_message_and_the_line_under_the_composer_says_what_ent
 
 #[gpui::test]
 async fn closing_the_window_over_an_edit_asks_before_it_is_discarded(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
     let feedback = capture_feedback(cx);
     for place in [Place::Row, Place::Composer] {
         let _data_dir = isolated_data_dir();
@@ -420,7 +411,6 @@ async fn closing_the_window_over_an_edit_asks_before_it_is_discarded(cx: &mut Te
 
 #[gpui::test]
 async fn an_edit_is_asked_about_while_something_else_is_stored(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
     let feedback = capture_feedback(cx);
     for place in [Place::Row, Place::Composer] {
         let _data_dir = isolated_data_dir();
@@ -440,7 +430,6 @@ async fn an_edit_is_asked_about_while_something_else_is_stored(cx: &mut TestAppC
 
 #[gpui::test]
 async fn nothing_in_the_chat_takes_the_place_of_an_edit(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
     let replacing = [
         edit_selector(0),
         edit_selector(1),
@@ -473,7 +462,6 @@ async fn nothing_in_the_chat_takes_the_place_of_an_edit(cx: &mut TestAppContext)
 async fn an_edit_on_its_way_to_the_database_is_stored_however_the_app_ends(
     cx: &mut TestAppContext,
 ) {
-    cx.executor().allow_parking();
     for end in ["close", "signal", "platform"] {
         let _data_dir = isolated_data_dir();
         let (startup, ids) = two_chats();
@@ -507,7 +495,6 @@ async fn an_edit_on_its_way_to_the_database_is_stored_however_the_app_ends(
 
 #[gpui::test]
 async fn a_message_edit_that_is_refused_comes_back_where_it_was(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
     for window in [size(px(520.), px(400.)), size(px(1200.), px(800.))] {
         let _data_dir = isolated_data_dir();
         let (startup, _) = two_chats();

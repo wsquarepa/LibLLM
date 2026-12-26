@@ -162,7 +162,6 @@ async fn leaving_an_unchanged_draft_asks_nothing(cx: &mut TestAppContext) {
 async fn an_edit_saved_in_the_library_is_used_by_the_next_request(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, _, creative) = startup_with_preset();
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
@@ -587,7 +586,6 @@ async fn a_draft_kept_on_closing_takes_back_the_discard_of_a_message(cx: &mut Te
 async fn a_message_is_asked_about_by_a_second_close_while_a_draft_is_saved(
     cx: &mut TestAppContext,
 ) {
-    cx.executor().allow_parking();
     let feedback = capture_feedback(cx);
     for discards in [false, true] {
         let _data_dir = isolated_data_dir();
@@ -633,7 +631,6 @@ async fn a_message_is_asked_about_by_a_second_close_while_a_draft_is_saved(
 async fn what_is_typed_while_a_closing_save_runs_is_asked_about_by_the_next_close(
     cx: &mut TestAppContext,
 ) {
-    cx.executor().allow_parking();
     for (answer, stored) in [
         (UNSAVED_SAVE_SELECTOR, 0.7),
         (UNSAVED_DISCARD_SELECTOR, 0.1),
@@ -688,7 +685,6 @@ async fn what_is_typed_while_a_closing_save_runs_is_asked_about_by_the_next_clos
 
 #[gpui::test]
 async fn what_is_typed_after_the_guards_save_is_asked_about_by_escape(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, _, creative) = startup_with_preset();
     let (_view, mut visual) = open_visual_app_with(cx, startup);
@@ -1109,7 +1105,6 @@ async fn widening_a_presets_details_with_back_focused_returns_the_focus_to_the_p
 
 /// Opens the Sampling preset chip's menu and clicks `selector` in it.
 fn from_sampling_menu(visual: &mut VisualTestContext, selector: String) {
-    allow_library_reads(visual);
     click(visual, SAMPLING_CHIP_SELECTOR);
     click(visual, leak(selector));
 }
@@ -1242,7 +1237,6 @@ async fn the_sampling_menu_edits_duplicates_and_creates_by_keyboard(cx: &mut Tes
     let _data_dir = isolated_data_dir();
     let (startup, id, _) = startup_with_preset();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
 
     for (keystrokes, title) in [
         ("f2", "Creative"),
@@ -1276,7 +1270,6 @@ async fn edit_in_the_sampling_menu_opens_the_library_at_the_stored_editor_withou
     let _data_dir = isolated_data_dir();
     let (startup, _, creative) = startup_with_preset();
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     click(&mut visual, SAMPLING_CHIP_SELECTOR);
 
     let states = watch_library(&view, &mut visual, |library| {
@@ -2560,7 +2553,6 @@ async fn the_prompt_of_an_editors_preview_stays_in_place_when_the_first_render_a
         &mock_backend_url(&server),
         &[(adamantine_core::session::Role::User, "Hello")],
     );
-    allow_library_reads(&visual);
     press_library_button(&mut visual);
     click(&mut visual, leak(rail_selector(Kind::InstructPreset)));
     for window in [(1200., 800.), NARROWEST] {
@@ -2596,7 +2588,6 @@ async fn an_editors_current_chat_preview_follows_the_composer(cx: &mut TestAppCo
         &mock_backend_url(&server),
         &[(adamantine_core::session::Role::User, "Hello")],
     );
-    allow_library_reads(&visual);
     press_library_button(&mut visual);
     click(&mut visual, leak(rail_selector(Kind::InstructPreset)));
     click(&mut visual, instruct_row(chatml_id()));

@@ -235,7 +235,6 @@ async fn attaching_a_book_to_every_chat_reaches_another_chat_and_detaching_keeps
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, books) = world_books_startup();
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
@@ -272,7 +271,6 @@ async fn an_exported_conversation_names_a_book_attached_to_every_chat_just_befor
     let hello = [(Role::User, "Hello")];
     let chat = store_chat(&mut stored_database(), "Talk", Vec::new(), &hello);
     let (_view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     let out = tempfile::tempdir().expect("a directory to save in");
     let file = out.path().join("conversation.md");
 
@@ -1028,7 +1026,6 @@ async fn reordering_two_entries_with_equal_order_swaps_them_in_the_next_request(
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, _) = world_books_startup();
     let tie = store_book(
@@ -2332,7 +2329,6 @@ fn chip_description(view: &Entity<AppView>, visual: &VisualTestContext) -> Strin
 }
 
 fn open_world_books_menu(visual: &mut VisualTestContext) {
-    allow_library_reads(visual);
     click(visual, WORLD_BOOKS_CHIP_SELECTOR);
 }
 
@@ -2342,7 +2338,6 @@ async fn toggling_a_book_in_the_chip_changes_the_next_request_and_the_count(
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, books) = world_books_startup();
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
@@ -2380,7 +2375,6 @@ async fn a_chat_without_a_card_sends_its_entries_with_char_left_as_written(
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, _) = world_books_startup();
     let mut db = stored_database();
@@ -2541,7 +2535,6 @@ async fn a_new_book_from_the_chip_is_attached_when_saved_and_nothing_is_attached
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, books) = world_books_startup();
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
@@ -2863,7 +2856,6 @@ async fn after_a_send_the_chip_counts_and_lists_the_entries_of_the_request_sent(
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, _) = open_atlas_chat(cx, &server, Config::default(), &[]);
     assert_eq!(chip_description(&view, &visual), "1 in this session");
@@ -2890,7 +2882,6 @@ async fn after_a_send_the_chip_counts_and_lists_the_entries_of_the_request_sent(
 async fn an_entry_whose_key_fitting_left_out_of_the_request_is_not_listed(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     // The character estimate puts the first message near 600 tokens, more than the whole context,
     // so fitting leaves it out, though the first render tried keeps it and activates its key.
@@ -2928,7 +2919,6 @@ async fn an_entry_whose_key_fitting_left_out_of_the_request_is_not_listed(cx: &m
 async fn a_later_send_that_activates_nothing_removes_the_active_entries(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, atlas) = open_atlas_chat(cx, &server, Config::default(), &[]);
     send_message(&view, &mut visual, "To the harbour");
@@ -2958,7 +2948,6 @@ async fn a_later_send_that_activates_nothing_removes_the_active_entries(cx: &mut
 async fn open_on_an_active_entry_opens_the_editor_at_that_entry(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _, atlas) = open_atlas_chat(cx, &server, Config::default(), &[]);
     send_message(&view, &mut visual, "Watch the lighthouse");
@@ -3015,7 +3004,6 @@ async fn open_on_an_active_entry_opens_the_editor_at_that_entry(cx: &mut TestApp
 async fn each_chat_shows_its_own_last_active_entries_and_none_before_any(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, books, _) = open_atlas_chat(cx, &server, Config::default(), &[]);
     let atlas_chat = view.read_with(&visual, |view, _| view.open_session_id().map(str::to_owned));

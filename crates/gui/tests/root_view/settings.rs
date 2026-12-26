@@ -776,7 +776,6 @@ async fn the_default_preset_selects_list_names_save_identities_and_shape_the_nex
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, &mock_backend_url(&server), &[]);
     let chatml = builtin_instruct_presets()
@@ -859,7 +858,6 @@ async fn an_instruct_preset_chosen_in_the_saved_config_shapes_the_next_turn_with
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _id) = open_chat(cx, &mock_backend_url(&server), &[]);
     send_message(&view, &mut visual, "first");
@@ -887,7 +885,6 @@ async fn the_send_with_enter_switch_starts_on_saves_and_changes_what_the_compose
 ) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = chat_server(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat(cx, &mock_backend_url(&server), &[]);
     open_settings(&mut visual);
@@ -2310,7 +2307,6 @@ async fn the_trigger_set_in_settings_changes_when_the_next_send_condenses(cx: &m
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, "Fine.");
     summaries(&runtime, &server, summary_reply(), None);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let texts = [long("one"), long("two"), long("three"), long("four")];
     let (view, mut visual, id) = open_chat_configured(
@@ -2353,7 +2349,6 @@ async fn the_kept_messages_set_in_settings_change_how_much_is_condensed(cx: &mut
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, &long("story").repeat(3));
     summaries(&runtime, &server, summary_reply(), None);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (_view, mut visual, id) = open_chat_configured(
         cx,
@@ -2383,7 +2378,6 @@ async fn turning_condensing_off_in_settings_stops_it_at_once(cx: &mut TestAppCon
     let runtime = Runtime::new().expect("test runtime starts");
     let server = streaming_backend(&runtime, &long("story").repeat(3));
     summaries(&runtime, &server, summary_reply(), None);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, id) = open_chat_configured(
         cx,
@@ -2411,7 +2405,6 @@ async fn the_summary_url_and_prompt_set_in_settings_shape_the_next_summary_reque
     let server = streaming_backend(&runtime, &long("story").repeat(3));
     let summarizer = start_mock_backend(&runtime);
     summaries(&runtime, &summarizer, summary_reply(), None);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (_view, mut visual, id) = open_chat_configured(
         cx,
@@ -2571,7 +2564,6 @@ async fn a_default_persona_that_is_not_stored_is_marked_and_has_nothing_to_edit(
     })
     .expect("config is saved");
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     open_settings_at(&mut visual, Section::General);
 
     assert!(rendered(&mut visual, DEFAULT_PERSONA_MARKER_SELECTOR).is_some());
@@ -2593,7 +2585,6 @@ async fn edit_beside_the_default_persona_opens_the_library_at_its_editor_without
     let startup = default_persona_startup();
     let dana = persona_id("Dana");
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     open_settings_at(&mut visual, Section::General);
     pick(
         &mut visual,
@@ -2631,7 +2622,6 @@ async fn an_editor_in_place_of_settings_hands_on_the_focus_settings_was_to_give_
     })
     .expect("config is saved");
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     let from_the_search_field: fn(&mut VisualTestContext) = |visual| {
         click(visual, SEARCH_FIELD_SELECTOR);
         click(visual, SETTINGS_BUTTON_SELECTOR);
@@ -2674,7 +2664,6 @@ async fn edit_beside_the_default_persona_opens_its_editor_and_finishing_returns_
     let startup = default_persona_startup();
     let dana = persona_id("Dana");
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     open_settings_at(&mut visual, Section::General);
 
     click(&mut visual, DEFAULT_PERSONA_EDIT_SELECTOR);
@@ -2726,7 +2715,6 @@ async fn edit_beside_the_instruct_default_opens_its_editor_and_closing_it_return
 ) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
-    allow_library_reads(&visual);
     let chatml = builtin_instruct_presets()
         .into_iter()
         .find(|stored| stored.preset.name == "ChatML")
@@ -2904,7 +2892,6 @@ async fn edit_beside_the_context_default_opens_its_editor_and_closing_it_returns
 ) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
-    allow_library_reads(&visual);
     open_settings_at(&mut visual, Section::Generation);
 
     click_in_settings(&mut visual, leak(preset_edit_selector(PresetKind::Context)));
@@ -2931,7 +2918,6 @@ async fn edit_beside_the_reasoning_default_opens_its_editor_once_every_kind_is_l
 ) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
-    allow_library_reads(&visual);
     open_settings_at(&mut visual, Section::Generation);
     pick(
         &mut visual,
@@ -2994,7 +2980,6 @@ async fn saving_the_instruct_default_edited_from_settings_stores_it_and_returns_
 ) {
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
-    allow_library_reads(&visual);
     open_settings_at(&mut visual, Section::Generation);
     click_in_settings(
         &mut visual,
@@ -3659,7 +3644,6 @@ async fn templates_not_forgotten_leave_a_setting_not_saved_in_the_toast(cx: &mut
 async fn closing_over_a_setting_that_cannot_be_saved_asks_once_and_cancel_keeps_it(
     cx: &mut TestAppContext,
 ) {
-    cx.executor().allow_parking();
     let shown = capture_feedback(cx);
     for (typed, damaged) in [("localhost 8080", false), ("http://typed.test/v1", true)] {
         let _data_dir = isolated_data_dir();
@@ -3708,7 +3692,6 @@ async fn closing_over_a_setting_that_cannot_be_saved_asks_once_and_cancel_keeps_
 
 #[gpui::test]
 async fn a_refused_setting_changed_after_discard_is_asked_about_again(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let shown = capture_feedback(cx);
     let (_view, mut visual) = open_visual_app_with(cx, plaintext_startup());

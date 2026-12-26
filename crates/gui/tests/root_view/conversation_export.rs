@@ -132,7 +132,6 @@ async fn a_session_that_is_not_open_exports_from_its_right_click_menu(cx: &mut T
 async fn only_the_open_sessions_export_falls_back_to_the_loaded_model(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = start_mock_backend(&runtime);
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (startup, ids) = seeded_startup(&[("Alpha", 1), ("Gamma", 2)]);
     let (view, mut visual) = open_chatting(cx, &mock_backend_url(&server), startup);
@@ -423,7 +422,6 @@ async fn a_message_still_being_stored_has_a_disabled_export_entry_that_is_passed
     let held = HeldReplies::start(&runtime, &server, |request| {
         request.contains(r#""stream":true"#)
     });
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &held.api_url, &[]);
     type_message(&mut visual, "Hello");

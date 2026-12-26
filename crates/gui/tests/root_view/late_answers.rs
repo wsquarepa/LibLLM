@@ -143,7 +143,6 @@ async fn a_library_reopened_before_a_macro_is_deleted_lists_the_macros(cx: &mut 
             db.insert_macro(&stored).expect("the macro is stored");
         }
     });
-    allow_library_reads(&visual);
     press_library_button(&mut visual);
     show_section(&mut visual, Kind::Macro);
     click(&mut visual, MACRO_ROW);
@@ -322,7 +321,6 @@ async fn an_editor_that_cannot_open_opens_no_library_nor_the_editor_asked_for_be
         .expect("the World book is stored");
     let shown = capture_feedback(cx);
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     click(&mut visual, WORLD_BOOKS_CHIP_SELECTOR);
     let held = hold_write_lock_then(format!(
         "DELETE FROM sampling_presets WHERE id = '{creative}'"
@@ -343,7 +341,6 @@ async fn of_the_library_and_the_wizard_the_last_one_asked_for_opens(cx: &mut Tes
     let _data_dir = isolated_data_dir();
     let (view, mut visual) = open_visual_app_with(cx, plaintext_startup());
     activate_window(&mut visual);
-    allow_library_reads(&visual);
     let library = LIBRARY_BUTTON_SELECTOR;
     let wizard = START_CHARACTER_SELECTOR;
 
@@ -368,7 +365,6 @@ async fn edit_in_the_sampling_menu_says_when_its_preset_was_deleted_since(cx: &m
     let (startup, _, creative) = startup_with_preset();
     let shown = capture_feedback(cx);
     let (_view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
     click(&mut visual, SAMPLING_CHIP_SELECTOR);
     stored_database()
         .delete_sampling_preset(creative)
@@ -387,7 +383,6 @@ async fn closing_the_library_drops_the_editor_or_question_that_waits_to_open(
     let (startup, _, creative) = startup_with_preset();
     let ada = import_card(&stored_database(), ADA_CARD);
     let (view, mut visual) = open_visual_app_with(cx, startup);
-    allow_library_reads(&visual);
 
     let after_each = ["f2", "delete"].map(|asks| {
         press_library_button(&mut visual);

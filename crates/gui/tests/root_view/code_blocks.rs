@@ -276,7 +276,6 @@ async fn the_menus_copy_code_copies_what_its_block_has_grown_to_since_the_menu_o
         &runtime,
         vec![phase(&["```sh\nfirst"]), phase(&["\nsecond"])],
     );
-    cx.executor().allow_parking();
     let _data_dir = isolated_data_dir();
     let (view, mut visual, _) = open_chat(cx, &stream.api_url, &[]);
     type_message(&mut visual, "Go");

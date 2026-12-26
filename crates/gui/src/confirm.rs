@@ -574,9 +574,9 @@ fn frame(
         })
 }
 
-/// Scrolls the body when `key` does that. The focus is always beside it, so the keys are taken
-/// there.
-fn scroll_by_key(scroll: &ScrollHandle, key: &str, window: &mut Window, cx: &mut App) {
+/// Scrolls the text of `scroll` when `key` does that. The focus is beside the text, on a button, so
+/// the keys are taken there.
+pub(crate) fn scroll_by_key(scroll: &ScrollHandle, key: &str, window: &mut Window, cx: &mut App) {
     let page = scroll.bounds().size.height;
     let Some(down) = scrolled_by(key, window.line_height(), page) else {
         return;

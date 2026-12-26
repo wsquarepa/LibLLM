@@ -10,7 +10,7 @@ use adamantine_core::regex_rules::RegexRule;
 use adamantine_core::text::error_chain;
 use gpui::{
     Anchor, AnyWindowHandle, App, AppContext as _, ClickEvent, Context, FocusHandle, Global,
-    InteractiveElement as _, IntoElement, ParentElement as _, Rems, SharedString,
+    InteractiveElement as _, IntoElement, ParentElement as _, Rems, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
     prelude::FluentBuilder as _, px, rems,
 };
@@ -19,10 +19,11 @@ use gpui_component::dialog::DialogId;
 use gpui_component::notification::{Notification, NotificationType as Level};
 use gpui_component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, Theme, WindowExt as _, h_flex,
-    v_flex,
+    scroll::ScrollableElement as _, v_flex,
 };
 
 use super::AppView;
+use crate::confirm::scroll_by_key;
 use crate::copy_feedback::CopyTextButton;
 use crate::library::Kind;
 use crate::open_dialogs::{close_top_dialog, open_dialog};
@@ -31,6 +32,7 @@ use crate::settings_modal::Section;
 use crate::theme::{Fallback, FallbackCause};
 
 pub const FEEDBACK_TOAST_SELECTOR: &str = "feedback-toast";
+pub const FEEDBACK_MESSAGE_SELECTOR: &str = "feedback-message";
 pub const FEEDBACK_CLOSE_SELECTOR: &str = "feedback-close";
 pub const FEEDBACK_DETAILS_SELECTOR: &str = "feedback-details";
 pub const FEEDBACK_REVEAL_SELECTOR: &str = "feedback-reveal";
@@ -378,6 +380,7 @@ impl Toast {
         }
         let (card_hovered, card_focus) = (hovered.clone(), focus.clone());
         let leads_to: LeadsTo = Rc::default();
+        let scroll = ScrollHandle::new();
         window.push_notification(
             notification.content(move |_, window, cx| {
                 // Asked as the card is drawn, which it is in each frame of the window, so also in
@@ -387,8 +390,15 @@ impl Toast {
                     leads_to.take();
                     cx.defer_in(window, |toast, window, cx| toast.dismiss(window, cx));
                 }
-                self.card(card_hovered.clone(), &card_focus, &leads_to, cx)
-                    .into_any_element()
+                self.card(
+                    card_hovered.clone(),
+                    &card_focus,
+                    &leads_to,
+                    &scroll,
+                    window,
+                    cx,
+                )
+                .into_any_element()
             }),
             cx,
         );
@@ -399,11 +409,15 @@ impl Toast {
 
     /// What the toast shows, over the whole of the toolkit's card, border included. It has the
     /// close button and takes the middle click that closes, as the toolkit's card is not closable.
+    /// It is no higher than the window has room for: a longer text scrolls beside the buttons, also
+    /// by key while the focus is on one of them.
     fn card(
         &self,
         hovered: Rc<Cell<bool>>,
         focus: &FocusHandle,
         leads_to: &LeadsTo,
+        scroll: &ScrollHandle,
+        window: &Window,
         cx: &Context<Notification>,
     ) -> impl IntoElement + use<> {
         let action = self.action.as_ref().map(|action| {
@@ -426,6 +440,23 @@ impl Toast {
             .ghost()
             .xsmall()
             .on_click(cx.listener(|toast, _, window, cx| toast.dismiss(window, cx)));
+        let margins = &cx.theme().notification.margins;
+        let room = window.viewport_size().height - margins.top - margins.bottom;
+        let text = div()
+            .id("text")
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(scroll)
+            .children(
+                self.heading
+                    .map(|heading| div().font_semibold().child(heading)),
+            )
+            .child(
+                div()
+                    .debug_selector(|| FEEDBACK_MESSAGE_SELECTOR.to_owned())
+                    .child(self.message.clone()),
+            );
+        let keys_scroll = scroll.clone();
         h_flex()
             .id("toast")
             .debug_selector(|| FEEDBACK_TOAST_SELECTOR.to_owned())
@@ -436,7 +467,12 @@ impl Toast {
                     toast.dismiss(window, cx);
                 }
             }))
+            .on_key_down(move |pressed, window, cx| {
+                scroll_by_key(&keys_scroll, &pressed.keystroke.key, window, cx);
+            })
             .w_full()
+            .max_h(room)
+            .items_stretch()
             .border_1()
             .border_color(cx.theme().border)
             .rounded(cx.theme().radius_lg)
@@ -451,12 +487,16 @@ impl Toast {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .children(
-                        self.heading
-                            .map(|heading| div().font_semibold().child(heading)),
+                    .child(
+                        v_flex()
+                            .relative()
+                            .min_h_0()
+                            .child(text)
+                            .vertical_scrollbar(scroll),
                     )
-                    .child(self.message.clone())
-                    .children(action.map(|button| h_flex().pt_2().child(button.small()))),
+                    .children(
+                        action.map(|button| h_flex().flex_none().pt_2().child(button.small())),
+                    ),
             )
             .child(div().absolute().top_1().right_1().child(close))
     }

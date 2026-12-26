@@ -11,9 +11,9 @@ use adamantine_app::sessions_store::create_session;
 use adamantine_app::settings::Environment;
 use adamantine_core::config::{Config, ThemeChoice};
 use adamantine_gui::app_view::{
-    BackendState, FEEDBACK_CLOSE_SELECTOR, FEEDBACK_TOAST_SELECTOR, ModelStatus, Quit,
-    REMEMBERED_DEVICE_SETTINGS_SELECTOR, TOGGLE_SIDEBAR_KEYS, TOGGLE_SIDEBAR_SELECTOR,
-    ToggleSidebar, WORDMARK_SELECTOR,
+    BackendState, FEEDBACK_CLOSE_SELECTOR, FEEDBACK_MESSAGE_SELECTOR, FEEDBACK_TOAST_SELECTOR,
+    MACROS_MIGRATED_SELECTOR, ModelStatus, Quit, REMEMBERED_DEVICE_SETTINGS_SELECTOR,
+    TOGGLE_SIDEBAR_KEYS, TOGGLE_SIDEBAR_SELECTOR, ToggleSidebar, WORDMARK_SELECTOR,
 };
 use adamantine_gui::chat_view::{SEND_SELECTOR, START_CHARACTER_SELECTOR};
 use adamantine_gui::confirm::UNSAVED_DISCARD_SELECTOR;
@@ -31,8 +31,8 @@ use adamantine_gui::startup::{
 #[cfg(target_os = "linux")]
 use gpui::{Decorations, Tiling};
 use gpui::{
-    Focusable as _, Modifiers, MouseButton, OwnedMenuItem, TestAppContext, VisualTestContext,
-    point, px, size,
+    Focusable as _, Modifiers, MouseButton, OwnedMenuItem, ScrollDelta, ScrollEvent,
+    TestAppContext, VisualTestContext, point, px, size,
 };
 use gpui_component::{Theme, ThemeMode as ToolkitThemeMode};
 use tokio::runtime::Runtime;
@@ -204,6 +204,43 @@ async fn a_notification_leaves_the_sidebar_free_in_a_narrow_window(cx: &mut Test
         click(&mut visual, NEW_CHAT_SELECTOR);
         assert_eq!(open_id(&view, &visual), None, "the start screen opens");
     }
+}
+
+#[gpui::test]
+async fn a_notification_with_a_long_text_keeps_its_button_in_a_low_window(cx: &mut TestAppContext) {
+    let _data_dir = isolated_data_dir();
+    let startup = plaintext_startup();
+    let macros = "[macros]\none = \"Say {{1}}\"\ntwo = \"Say {{1}}\"\nthree = \"Say {{1}}\"\n";
+    std::fs::write(adamantine_config::config_path(), macros).expect("the config is written");
+    let (view, mut visual) = open_visual_app_with(cx, startup);
+    wait_for_layout(&view, &mut visual);
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+
+    resize(&mut visual, (MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT));
+
+    let card = bounds_of(&mut visual, FEEDBACK_TOAST_SELECTOR);
+    let button = bounds_of(&mut visual, MACROS_MIGRATED_SELECTOR);
+    assert!(card.bottom() < px(MIN_WINDOW_HEIGHT), "{card:?}");
+    assert_eq!(button.intersect(&card), button, "{card:?}");
+    let text = |visual: &mut VisualTestContext| bounds_of(visual, FEEDBACK_MESSAGE_SELECTOR);
+    assert!(text(&mut visual).bottom() > button.top());
+    visual.simulate_event(ScrollEvent {
+        position: card.center(),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-10_000.))),
+        ..Default::default()
+    });
+    visual.run_until_parked();
+    assert!(text(&mut visual).bottom() <= button.top());
+    assert_eq!(bounds_of(&mut visual, MACROS_MIGRATED_SELECTOR), button);
+
+    let scrolled = text(&mut visual);
+    // The notification's close button is the last tab stop of the window.
+    visual.update(|window, cx| {
+        window.blur(cx);
+        window.focus_prev(cx);
+    });
+    keys(&mut visual, "pageup");
+    assert!(text(&mut visual).top() > scrolled.top());
 }
 
 #[gpui::test]

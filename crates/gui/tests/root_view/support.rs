@@ -584,7 +584,7 @@ pub(crate) fn wait_until(
 }
 
 /// Gives work that runs off the UI thread time to end and be answered. For an answer the app
-/// drops, which leaves nothing to observe and so nothing to wait for (D-60).
+/// drops, which leaves nothing to observe and so nothing to wait for.
 pub(crate) fn let_dropped_work_end(visual: &mut VisualTestContext) {
     for _ in 0..10 {
         std::thread::sleep(Duration::from_millis(20));

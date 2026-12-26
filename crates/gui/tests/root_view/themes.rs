@@ -3254,7 +3254,7 @@ async fn the_smallest_window_shows_the_file_notice_as_one_row_with_both_ways_out
     let notice = bounds_of(&mut visual, THEME_FILE_NOTICE_SELECTOR);
     assert!(notice.size.height <= px(40.), "{notice:?}");
     for part in [
-        "theme-editor-file-line-details",
+        details_of("theme-editor-file-line"),
         THEME_FILE_RELOAD_SELECTOR,
         THEME_FILE_KEEP_EDITING_SELECTOR,
     ] {

@@ -2077,7 +2077,7 @@ async fn a_narrow_window_sums_the_diagnostics_up_in_a_line_kept_for_them(cx: &mu
             let line = bounds_of(&mut visual, "library-editor-notice");
             assert!(line.size.height <= px(24.), "{line:?}");
             assert!(line.bottom() < before.2.top(), "{line:?}");
-            click(&mut visual, "library-editor-notice-details");
+            click(&mut visual, details_of("library-editor-notice"));
             assert_report_text(
                 &shown,
                 "Errors",

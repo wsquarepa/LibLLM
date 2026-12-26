@@ -1061,10 +1061,10 @@ async fn a_damaged_list_keeps_the_programs_reason_under_details_at_the_smallest_
     open_settings_at(&mut visual, Section::DataSecurity);
     wait_until(&mut visual, |visual| {
         backup_points_status(&view, visual).is_some()
-            && rendered(visual, "settings-backup-points-status-details").is_some()
+            && rendered(visual, details_of("settings-backup-points-status")).is_some()
     });
 
-    click_in_settings(&mut visual, "settings-backup-points-status-details");
+    click_in_settings(&mut visual, details_of("settings-backup-points-status"));
 
     assert_report_text(
         &shown,

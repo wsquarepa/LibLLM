@@ -774,7 +774,7 @@ impl SettingsModal {
     }
 
     /// The selected section, unless a search that matches nothing leaves no section on screen.
-    fn shown_section(&self, cx: &App) -> Option<Section> {
+    pub(crate) fn shown_section(&self, cx: &App) -> Option<Section> {
         (!self.visible_rows(cx).is_empty()).then_some(self.section)
     }
 

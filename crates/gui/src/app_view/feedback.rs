@@ -252,7 +252,11 @@ impl ToastAction {
             selector,
             "Open Settings",
             |view, window, cx| view.open_settings(Section::DataSecurity, window, cx),
-            |view, _| view.settings_modal().is_some(),
+            |view, cx| {
+                view.settings_modal().is_some_and(|settings| {
+                    settings.read(cx).shown_section(cx) == Some(Section::DataSecurity)
+                })
+            },
         )
     }
 

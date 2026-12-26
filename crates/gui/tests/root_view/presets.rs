@@ -60,6 +60,7 @@ use adamantine_gui::library::{
     NEW_SELECTOR as LIBRARY_NEW_SELECTOR, object_selector, rail_selector,
 };
 use adamantine_gui::row_menu::ROW_MENU_SELECTOR;
+use adamantine_gui::settings_modal::{Section, section_selector};
 use adamantine_gui::startup::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH};
 use gpui::{
     Background, Bounds, Entity, Keystroke, Pixels, ScrollDelta, ScrollEvent, TestAppContext,
@@ -424,6 +425,35 @@ async fn a_toast_way_to_settings_asks_about_a_changed_draft_and_can_save_it(
     let stored = leave_a_draft_by_the_toast(cx, UNSAVED_SAVE_SELECTOR);
 
     assert_eq!(stored, ["Default", "Terse"]);
+}
+
+#[gpui::test]
+async fn a_toast_whose_way_to_settings_was_cancelled_stays_until_its_section_is_shown(
+    cx: &mut TestAppContext,
+) {
+    let _data_dir = isolated_data_dir();
+    let (view, mut visual) =
+        open_visual_app_with_config(cx, remembering_config(), encrypted_dir_startup());
+    unlock_with_typed_passkey(&view, &mut visual, PASSKEY);
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    press_library_button(&mut visual);
+    show_presets(&mut visual);
+    press(&mut visual, NEW_ITEM_KEYS);
+    type_into_focus(&mut visual, "Terse");
+    click(&mut visual, REMEMBERED_DEVICE_SETTINGS_SELECTOR);
+    click(&mut visual, UNSAVED_CANCEL_SELECTOR);
+    click(&mut visual, EDITOR_CANCEL_SELECTOR);
+    click(&mut visual, UNSAVED_DISCARD_SELECTOR);
+    keys(&mut visual, "escape");
+    assert!(library_closed(&view, &visual));
+
+    press(&mut visual, OPEN_SETTINGS_KEYS);
+
+    assert_eq!(breadcrumb(&view, &visual), "Settings / General");
+    assert_toast_stays(&mut visual);
+    click(&mut visual, section_selector(Section::DataSecurity));
+    advance_feedback_clock(&visual, Duration::from_secs(1));
+    assert_eq!(toast_count(&mut visual), 0);
 }
 
 #[gpui::test]

@@ -18,7 +18,7 @@ use adamantine_core::preset::{
 use adamantine_core::session::Role;
 use adamantine_gui::app_view::{
     ATTACH_FILES_KEYS, AppView, CLOSE_WITHOUT_BACKUP_SELECTOR, FEEDBACK_CLOSE_SELECTOR,
-    FEEDBACK_DETAILS_SELECTOR, FeedbackText, OPEN_SETTINGS_KEYS,
+    FEEDBACK_DETAILS_SELECTOR, FeedbackText, ModelStatus, OPEN_SETTINGS_KEYS,
 };
 use adamantine_gui::chat_view::{ATTACH_SELECTOR, DOCK_SELECTOR};
 use adamantine_gui::confirm::{CONFIRM_ACCEPT_SELECTOR, CONFIRM_CANCEL_SELECTOR};
@@ -1327,10 +1327,12 @@ async fn a_test_result_goes_once_the_settings_it_tested_are_no_longer_in_use(
 async fn a_test_still_running_with_old_settings_is_dropped(cx: &mut TestAppContext) {
     let runtime = Runtime::new().expect("test runtime starts");
     let server = runtime.block_on(MockServer::start());
-    let delay = std::time::Duration::from_millis(300);
-    mock_models(&runtime, &server, models_response().set_delay(delay));
+    mock_models(&runtime, &server, models_response());
+    let held = HeldReplies::start(&runtime, &server, |request| {
+        request.starts_with("GET /v1/models ")
+    });
     let _data_dir = isolated_data_dir();
-    let (view, mut visual) = open_pointing_at(cx, &server, Environment::default());
+    let (view, mut visual) = open_chatting(cx, &held.api_url, plaintext_startup());
     open_settings_at(&mut visual, Section::Connection);
     let settings = settings_modal(&view, &visual);
     click(&mut visual, TEST_CONNECTION_SELECTOR);
@@ -1345,9 +1347,13 @@ async fn a_test_still_running_with_old_settings_is_dropped(cx: &mut TestAppConte
         ConnectionTest::Idle,
         "Test can be pressed again"
     );
-    // Long enough for the delayed answer to arrive.
-    std::thread::sleep(delay * 4);
-    visual.run_until_parked();
+    held.release();
+    // The changed connection is probed again, and that answer is held and released together
+    // with the one of the test.
+    wait_until(&mut visual, |visual| {
+        backend(&view, visual).model == ModelStatus::Ready(MOCK_MODEL.to_owned())
+    });
+    let_dropped_work_end(&mut visual);
 
     assert_eq!(
         settings.read_with(&visual, |s, _| s.connection_test().clone()),

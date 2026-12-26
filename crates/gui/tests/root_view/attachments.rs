@@ -1519,14 +1519,6 @@ fn paste_path(view: &Entity<AppView>, visual: &mut VisualTestContext, text: &str
     wait_until(visual, |visual| paste_confirm(view, visual).is_some());
 }
 
-/// Gives the lookups of pasted paths, which run off the UI thread, time to end and be answered.
-fn let_lookups_end(visual: &mut VisualTestContext) {
-    for _ in 0..10 {
-        std::thread::sleep(Duration::from_millis(20));
-        visual.run_until_parked();
-    }
-}
-
 /// Presses `keystroke` in the focused element and runs nothing after it, so that the next key
 /// comes before any lookup of a pasted path can end.
 fn dispatch_key(visual: &mut VisualTestContext, keystroke: &'static str) {
@@ -1817,7 +1809,7 @@ async fn any_other_paste_is_plain_text_with_no_prompt(cx: &mut TestAppContext) {
     for pasted in cases {
         paste_into_composer(&mut visual, &pasted);
         assert_eq!(composer_text(&view, &visual), pasted, "pasted at once");
-        let_lookups_end(&mut visual);
+        let_dropped_work_end(&mut visual);
         assert_eq!(paste_confirm(&view, &visual), None, "{pasted:?}");
         assert_eq!(composer_text(&view, &visual), pasted);
         select_all_and_clear(&mut visual);
@@ -1887,7 +1879,7 @@ async fn enter_right_after_pasting_a_path_sends_the_pasted_text(cx: &mut TestApp
     // Runs the work the key starts only after it is handled.
     press_enter(&mut visual);
     wait_for_idle_chat(&view, &mut visual);
-    let_lookups_end(&mut visual);
+    let_dropped_work_end(&mut visual);
 
     assert!(
         stored_messages(&id).contains(&(Role::User, format!("Read {text}"))),
@@ -1912,7 +1904,7 @@ async fn typing_before_the_lookup_ends_drops_the_question_and_keeps_the_text_in_
 
     dispatch_key(&mut visual, PASTE_KEYS);
     dispatch_key(&mut visual, "!");
-    let_lookups_end(&mut visual);
+    let_dropped_work_end(&mut visual);
 
     assert_eq!(paste_confirm(&view, &visual), None);
     assert_eq!(composer_text(&view, &visual), format!("{text}!"));
@@ -1933,7 +1925,7 @@ async fn a_lookup_that_ends_after_the_focus_left_the_composer_asks_nothing(
 
     dispatch_key(&mut visual, PASTE_KEYS);
     dispatch_key(&mut visual, PANE_FOCUS_KEYS[1]);
-    let_lookups_end(&mut visual);
+    let_dropped_work_end(&mut visual);
 
     assert_eq!(paste_confirm(&view, &visual), None);
     assert!(!paste_as_text_focused(&view, &mut visual));

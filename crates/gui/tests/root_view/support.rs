@@ -610,6 +610,15 @@ pub(crate) fn wait_until(
     panic!("the view did not settle within {WAIT_STEPS} polls");
 }
 
+/// Gives work that runs off the UI thread time to end and be answered. For an answer the app
+/// drops, which leaves nothing to observe and so nothing to wait for (D-60).
+pub(crate) fn let_dropped_work_end(visual: &mut VisualTestContext) {
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_millis(20));
+        visual.run_until_parked();
+    }
+}
+
 /// [`wait_until`] that runs one task at a time, and tells `done` whether there was one to run.
 pub(crate) fn wait_until_ticking(
     visual: &mut VisualTestContext,
